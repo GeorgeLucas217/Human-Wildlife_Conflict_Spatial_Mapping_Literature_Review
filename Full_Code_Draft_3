@@ -1,0 +1,2056 @@
+#### Spatial Coverage of HWC risk maps
+# Authors: George Lucas and Alan Vincent
+# Date: 02/10/2026
+# Note: AI was used to help with the writing of this code. However, extreme care
+# was taken to understand every single line of code to ensure that nothing
+# unknown is happening. Only one line, sf_use_s2(TRUE/FALSE) is unknown. This
+# line seems to not do anything drastic to the results, but makes the entire
+# code work. 
+####
+
+#### Admin ####
+# Install and Load Packages
+packages <- c("ggplot2",
+              "dplyr",
+              "tidyr",
+              "sf",
+              "rnaturalearth",
+              "tidyverse",
+              "stringr",
+              "leaflet",
+              "lattice",  # These last four may just be AI slop. Make sure you
+              "forcats",  # review their necessity before the final code is
+              "scales",   # finished.
+              "lwgeom")
+# install.packages(packages)
+library("sf")
+library("dplyr")
+library("ggplot2")
+library("rnaturalearth")
+library("tidyr")
+library("patchwork")
+library("tidyverse")
+library("stringr")
+library("leaflet")
+sapply(packages,packageVersion)
+
+# Set Working Directory
+setwd("/Users/u8441065/PhD/Literature Review/Data")
+
+# Load Necessary Files
+central_reference<-read.csv("central_reference_document.csv",header=TRUE) # Big central reference document with file names etc..
+species_reference<-read.csv("species_reference.csv",header=TRUE)  # Reference for each species.
+species_list<-read.csv("conflict_species_list_top_5.csv",header=TRUE)   # List of each species involved in HWC
+iucn <- bind_rows(st_read("MAMMALS/MAMMALS_PART1.shp"),st_read("MAMMALS/MAMMALS_PART2.shp"))  # IUCN species distributions.
+world_backdrop <- ne_countries(scale="medium",returnclass="sf")   # A world backdrop for visual representation.
+
+# Check
+head(central_reference)
+head(species_reference)
+head(species_list)
+head(iucn)
+
+#### Loading Maps ####
+
+# Load HWC map areas
+# Turn spherical geometry off because this makes it work for some reason. I try
+# to avoid AI where I can but in this case, it just works and I haven't seen
+# any reason to distrust it
+sf_use_s2(FALSE)
+
+# Set folder path - this is used to access the risk maps. It also stops the 
+# data folder becoming crowded.
+folder_path <- "conflict_maps"
+
+# Create an empty list: this will later be compressed into a data frame so that 
+# the maps can all be stored in one place
+maps_data<-list()
+
+# Use a for loop to load in every map.
+for (i in seq_len(nrow(central_reference))){
+  
+  # Dynamically create a name for each map from the data frame
+  map_name  <- paste0(central_reference$first_author[i],"_",central_reference$year[i])
+  
+  # Dynamically get the file path for each map from data frame
+  full_path <- file.path(folder_path,paste0(central_reference$file_name[i],central_reference$file_extension[i]))
+  
+  # Skip missing shape files - we'll fix this later
+  if (!file.exists(full_path)) {
+    #    warning(paste("File missing for path:", full_path, "- skipping"))
+    next
+  }
+  
+  # Read in maps and standardise the coordinate projection system
+  sf_raw <- st_read(full_path, quiet=TRUE) %>%
+    st_transform(crs="EPSG:4326") %>%
+    
+    # Make sure they're all valid
+    st_make_valid()
+  
+  # This just makes sure everything is consistent
+  cleaned_geom <- st_cast(sf_raw, "MULTIPOLYGON") %>%
+    st_make_valid() %>%
+    st_union() %>%
+    st_simplify(dTolerance = 0.01, preserveTopology = TRUE)
+  
+  # Keep all the metadata columns
+  row_metadata <- central_reference[i, , drop=FALSE]
+  
+  clean_sf <- st_sf(
+    row_metadata,
+    geometry = cleaned_geom
+  )
+  
+  maps_data[[map_name]] <- clean_sf
+}
+
+# Combine the list created above into a single spatial data frame
+risk_maps.sf <- do.call(rbind,maps_data)
+row.names(risk_maps.sf) <- NULL
+
+# Check it
+colnames(risk_maps.sf)
+
+# Load IUCN maps
+unique(iucn$legend)
+
+iucn <- iucn[iucn$legend != "Extinct", ] # Remove extinctions and invasives (Only problem here is if I'm claiming this is to reduce human suffering as well as for conservation then I should include invasives...?)
+iucn <- iucn[iucn$legend != "Probably Extant", ]
+iucn <- iucn[iucn$legend != "Possibly Extant", ]
+iucn <- iucn[iucn$legend != "Possibly Extinct", ]
+iucn <- iucn[iucn$legend != "Presence Uncertain", ]
+
+iucn <- iucn[iucn$legend != "Possibly Extant (seasonality uncertain)", ]
+iucn <- iucn[iucn$legend != "Extant & Introduced (resident)", ]
+iucn <- iucn[iucn$legend != "Possibly Extinct & Reintroduced", ] # Confused on this
+iucn <- iucn[iucn$legend != "Extinct & Reintroduced", ]
+iucn <- iucn[iucn$legend != "Extinct & Introduced", ]
+iucn <- iucn[iucn$legend != "Possibly Extant & Introduced (resident)", ]
+iucn <- iucn[iucn$legend != "Extant & Introduced", ]
+iucn <- iucn[iucn$legend != "Extinct & Vagrant", ]
+iucn <- iucn[iucn$legend != "Presence Uncertain & Vagrant", ]
+iucn <- iucn[iucn$legend != "Extinct & Origin Uncertain", ]
+iucn <- iucn[iucn$legend != "Possibly Extant & Vagrant (non-breeding)", ]
+iucn <- iucn[iucn$legend != "Probably Extant & Introduced (resident)", ]
+iucn <- iucn[iucn$legend != "Presence Uncertain & Introduced", ]
+iucn <- iucn[iucn$legend != "Possibly Extinct & Introduced", ]
+iucn <- iucn[iucn$legend != "Extant & Vagrant (resident)", ]
+iucn <- iucn[iucn$legend != "Extant & Vagrant (seasonality uncertain)", ]
+iucn <- iucn[iucn$legend != "Possibly Extant & Vagrant (seasonality uncertain)", ]
+
+# Create an empty list
+iucn_distributions <- list()
+
+#sf_use_s2(FALSE)
+# Filter for each species
+for (i in seq(nrow(species_list))){
+  
+  # Capitalise the species group for sorting
+  scientific_name <- species_list$species_name[i]
+  common_name     <- species_list$common[i]
+  
+  # Create variable name
+  variable <- paste0(species_list$common[i],"_iucn")
+  
+  # Extract the distributions of the species group
+  species <- iucn %>% 
+    filter(sci_name == scientific_name)
+  
+  # Simplify
+  species_simple <- st_simplify(species, dTolerance=0.01, preserveTopology=TRUE)
+  
+  iucn_distributions[[variable]] <- species_simple
+}
+
+iucn.sf <- do.call(rbind,iucn_distributions)
+row.names(iucn.sf) <- NULL
+
+colnames(iucn.sf)
+# Add dingoes to the IUCN list (Australian mainland + K'Gari) - Alan's Code
+library(rnaturalearth)
+#install.packages("rnaturalearthhires")
+#install.packages("remotes")
+library(remotes)
+#remotes::install_github("ropensci/rnaturalearthhires")
+#install.packages(
+#  "rnaturalearthhires",
+#  repos = "https://ropensci.r-universe.dev",
+#  type = "source"
+#)
+library(rnaturalearthhires)
+
+aus.poly <- rnaturalearth::ne_countries(scale = 10, country = "Australia", returnclass = "sf")
+# Download polygon
+aus.poly <- sf::st_make_valid(aus.poly)
+# Ensure valid geom
+aus.poly <- suppressWarnings(sf::st_cast(aus.poly, to = "POLYGON"))
+# Cast to polygons of multipolygons
+
+aus.poly <- aus.poly |>
+  dplyr::mutate(area = sf::st_area(aus.poly)) |>
+  #  dplyr::select(area) |>
+  dplyr::arrange(area)
+# Arrange by area
+aus.poly$area <- format(aus.poly$area, scientific = FALSE)
+aus.poly.kgari <- aus.poly[88,]
+aus.poly.mainland <- aus.poly[94,]
+aus.poly.dingo <- rbind(aus.poly.kgari,aus.poly.mainland)
+plot(aus.poly.dingo$geometry)
+
+# Add to IUCN for Canis lupus
+#iucn_distributions[["dingo_iucn"]] <- st_union(st_geometry(aus.poly.dingo), iucn_distributions[["dingo_iucn"]]$geometry)
+#plot(iucn_distributions[["dingo_iucn"]])
+
+# Turn spherical geometry back on
+#sf_use_s2(TRUE)
+
+
+#### Coverage ####
+## Global Coverage
+global_plot <- ggplot()+
+  geom_sf(data=world_backdrop,
+          # fill='#ffffff00',
+          # color='#ffffff00')+
+          fill='white',
+          color='grey80')+
+  geom_sf(data=risk_maps.sf,
+         fill='deepskyblue',
+         color='blue',
+          # fill='green3',
+          # color='green4',
+          alpha=0.4,
+          linewidth=0.3)+
+  coord_sf(crs="EPSG:8857")+
+  theme_minimal()+
+  theme(
+   panel.background = element_rect(fill='#C8CACE'))
+    #   panel.background = element_rect(fill='transparent'), #transparent panel bg
+    #   plot.background = element_rect(fill='transparent', color=NA), #transparent plot bg
+    #   panel.grid.major = element_blank(), #remove major gridlines
+    #   panel.grid.minor = element_blank(), #remove minor gridlines
+    #   legend.background = element_rect(fill='transparent'), #transparent legend bg
+    #   legend.box.background = element_rect(fill='transparent') #transparent legend panel
+    # )
+# panel.background = element_rect(fill='slateblue1'))
+   # panel.background = element_rect(fill='#00407B'))
+
+global_plot
+ggsave("Global Coverage.png", global_plot, width = 32, height = 24, dpi = 3000)
+
+equal_area_crs <- "EPSG:8857"
+global_maps     <- st_union(risk_maps.sf) %>%
+  st_transform(crs=equal_area_crs)
+global_map_area <- sum(as.numeric(st_area(global_maps)))/1e6
+
+world_backdrop_equal <- world_backdrop %>%
+  st_transform(crs=equal_area_crs)
+global_area     <- sum(as.numeric(st_area(world_backdrop_equal)))/1e6
+
+global_coverage <- global_map_area/global_area *100
+global_coverage
+
+# plot(global_maps)
+
+## Species Specific Coverage
+
+risk_maps_species <- left_join(risk_maps.sf,species_reference,by='number')
+
+head(risk_maps_species)
+comparison <- list()
+
+for (i in seq(nrow(species_list))){
+  species_string = species_list$common[i]
+  name_risk <- paste0(species_string,"_risk")
+  name_iucn <- paste0(species_string,"_iucn")
+  comparison_name <- paste0(species_string,"_comparison")
+  
+  species_risk <- risk_maps_species %>% 
+    filter(.data[[species_string]] == "yes")
+  
+  species_iucn <- st_geometry(iucn_distributions[[name_iucn]])
+  
+  comparison_plots <- ggplot()+
+    geom_sf(data=world_backdrop,
+            fill='grey95',
+            color='grey80')+
+    geom_sf(data=species_iucn,
+            fill='wheat1',
+            color='black',
+            linewidth=0.01)+
+    geom_sf(data=species_risk,
+            fill='deepskyblue',
+            color='blue',
+            #fill='green',
+            #color='green3',
+            alpha=0.6,
+            linewidth=0.1)+
+    labs(title=species_list$title_name[i])+
+    coord_sf(crs="EPSG:8857")+
+    theme_minimal()+
+    theme(panel.background = element_rect(fill='#C8CACF'))
+  
+  comparison[[comparison_name]] <- comparison_plots
+  
+  print(comparison[[comparison_name]])
+}
+
+
+
+# Hippos, snakes and crocodiles have to be loaded separately as reptile  
+# distributions are in a different IUCN file to mammal distributions, snakes
+# here are not looked at at the family level, and freshwater mammals are in a
+# different IUCN file to terrestrial mammals
+
+## Species Groups
+# Gotta combine the polygons from each species within each group.
+# Start with IUCN
+#sf_use_s2(FALSE)
+
+iucn_families <- iucn.sf %>%
+  left_join(species_list %>% select(species_name,group),by=c("sci_name"="species_name")) %>%
+  group_by(group) %>%
+  summarise(geometry=st_union(geometry),groups="drop")
+
+# Now do our risk maps
+risk_maps_families <- risk_maps_species %>%
+  # Switch to long format
+  pivot_longer(
+    cols=all_of(species_list$common),
+    names_to="common",
+    values_to="present"
+  ) %>%
+  filter(present=="yes") %>%
+  left_join(species_list %>% select(common,family),by="common") %>%
+  group_by(family) %>%
+  summarise(geometry=st_union(geometry),.groups="drop")
+
+# Create new list for for loop
+unique_families <- unique(species_list$family[!is.na(species_list$family) & species_list$family != ""])
+comparison <- list()
+
+for (family_string in unique_families){
+  comparison_name <- paste0(family_string, "_comparison")
+  families_risk <- risk_maps_families %>% filter(family==family_string)
+  families_iucn <- iucn_families %>% filter(group==family_string)
+  
+  if (family_string == "CANIDAE") {
+    comparison_plots <- ggplot()+
+      geom_sf(data=world_backdrop,
+              fill='grey95',
+              color='grey85',
+              linewidth=0.05)+
+      geom_sf(data=families_iucn,
+              fill='wheat1',
+              color='black',
+              linewidth=0.01)+
+      geom_sf(data=families_risk,
+             fill='deepskyblue',
+             color='blue',
+              # fill='green3',
+              # color='green4',
+              alpha=0.6,
+              linewidth=0.1)+
+      geom_sf(data=aus.poly.dingo,
+              fill='wheat1',
+              color='black',
+              linewidth=0.01)+
+      labs(title=family_string)+
+      theme_minimal()+
+      theme(panel.background = element_rect(fill='#C8CACF'))
+    
+    comparison[[comparison_name]] <- comparison_plots
+    print(comparison[[comparison_name]])
+  } else (comparison_plots <- ggplot()+
+            geom_sf(data=world_backdrop,
+                    fill='grey95',
+                    color='grey80',
+                    linewidth=0.05)+
+            geom_sf(data=families_iucn,
+                    fill='wheat1',
+                    color='black',
+                    linewidth=0.01)+
+            geom_sf(data=families_risk,
+                   fill='deepskyblue',
+                   color='blue',
+                    # fill='green3',
+                    # color='green4',
+                    alpha=0.6,
+                    linewidth=0.1)+
+            labs(title=family_string)+
+            theme_minimal()+
+            theme(panel.background = element_rect(fill='#C8CACF')))
+  
+  comparison[[comparison_name]] <- comparison_plots
+  
+  print(comparison[[comparison_name]])
+}
+#sf_use_s2(TRUE)
+plot_list <-unname(comparison)
+
+formatted_plots<-lapply(plot_list, function(p) {
+  p+
+    theme(
+      plot.title = element_text(size = 8, face = "bold"),
+      axis.text = element_blank(),      # Remove lat/long numbers to save space
+      axis.ticks = element_blank(),     # Remove axis ticks
+      panel.grid = element_blank(),    # Remove grid lines
+      plot.margin = margin(2, 2, 2, 2)  # Tighten margins around individual panels    
+    )
+})
+grid_plot <- wrap_plots(formatted_plots,nrow=7,ncol=2)+
+  plot_annotation(
+    theme=theme(
+      plot.title=element_text(size=14,face="bold",hjust=0.5)  
+    )
+  )
+print(grid_plot)
+ggsave("Group_Comparison_4x4.png", grid_plot, width = 5, height = 10, dpi = 600)
+
+
+## Quantitative Analysis
+# Define equal area crs
+equal_area_crs <- "EPSG:8857"
+
+# Create an empty dataframe to then fill later
+results <- data.frame(
+  species                   = character(),
+  total_distribution_km2    = numeric(),
+  risk_map_area_km2         = numeric(),
+  risk_distribution_overlap = numeric(),
+  risk_map_coverage_percent = numeric()
+)
+
+for (i in seq(nrow(species_list))){
+  
+  # Name Variables for easy referral 
+  common_names      <-  species_list$common[i]
+  scientific_names  <-  species_list$species_name[i]
+  
+  name_risk         <-  paste0(common_names,"_risk")
+  name_iucn         <-  paste0(common_names,"_iucn")
+  
+  comparison_name   <-  paste0(common_names,"_comparison")
+  if (!name_iucn %in% names(iucn_distributions) || is.null(iucn_distributions[[name_iucn]])) {
+    warning(paste0("Skipping ", species_list$title_name[i], ": IUCN distribution not found in list."))
+    next
+  }
+  
+  # Extract species polygons, transform to equal area crs, make valid, and 
+  # unionise (still don't tell Jeffrey)
+  species_risk <- risk_maps_species %>% 
+    filter(.data[[common_names]] == "yes") %>%
+    st_transform(crs=equal_area_crs) %>%
+    st_make_valid() %>%
+    st_union()
+  
+  species_iucn <- st_geometry(iucn_distributions[[name_iucn]])
+  species_iucn <- species_iucn %>%
+    st_transform(crs=equal_area_crs) %>%
+    st_make_valid() %>%
+    st_union()
+  # Some groups (crocodiles, hippos, and snakes) will have to be calculated
+  # separately because of the formatting of the IUCN distribution files and the
+  # grouping of all snakes together. Let's skip these empty dataframes
+  
+  # Calculate intersection - some maps cover areas outside of the species
+  # range. We are accounting for that in our analysis and this is treated as
+  # NULL area. Realistically - and, as is shown in the risk maps themselves - 
+  # risk can be present outside of the species' IUCN range. However, for
+  # purposes of simplicity and actually being able to analyse the data, we are
+  # ignoring those areas
+  risk_iucn_overlap <- st_intersection(species_risk, species_iucn)
+  
+  # Calculate area in square kilometres
+  overlap_area <- sum(as.numeric(st_area(risk_iucn_overlap)))/1e6
+  iucn_area    <- sum(as.numeric(st_area(species_iucn)))/1e6
+  risk_area    <- sum(as.numeric(st_area(species_risk)))/1e6
+  
+  # Calculate risk map coverage!
+  coverage <- (overlap_area/iucn_area)*100
+  
+  print(paste0(species_list$title_name[i]," risk map coverage = ", round(coverage,2), "%!"))
+  
+  # Save to dataframe
+  results <- rbind(
+    results,
+    data.frame(
+      species                   = species_list$title_name[i],
+      total_distribution_km2    = iucn_area,
+      risk_map_area_km2         = risk_area,
+      risk_distribution_overlap = overlap_area,
+      risk_map_coverage_percent = coverage
+    )
+  )
+}
+# Turn spherical geometry back on
+sf_use_s2(TRUE)
+
+coverage_bar<-ggplot(data=results,
+                     aes(x=reorder(species, -risk_map_coverage_percent),
+                         y=risk_map_coverage_percent))+
+  geom_col(fill='coral1')+
+  labs(x="Species",
+       y="Coverage of Risk Maps (%)")+
+  scale_y_continuous(limits=c(0,100))+
+  theme_minimal()+
+  theme(axis.text.x  = element_text(angle=66,hjust=1,size=10,face="bold"),
+        axis.text.y  = element_text(size=10,face="bold"),
+        axis.title.x = element_text(size=12,face="bold"),
+        axis.title.y = element_text(size=12,face="bold"))
+
+coverage_bar
+ggsave("Species_Coverage_Bar_Plot.png", coverage_bar, width = 8, height = 5, dpi = 300)
+write.csv(results, file="Species Risk Map Coverage2.csv",row.names=FALSE)
+
+
+#### Risk Map Features ####
+
+# Publications per year
+ggplot(data=central_reference,
+       aes(x=year))+
+  geom_histogram(fill="coral1",color="white",bins=50)+
+  labs(x="Year",
+       y="Number of Studies")+
+  theme_minimal()+
+  #  coord_sf(xlim=c(1900,2026))+
+  theme(axis.text.x  = element_text(size=10,face="bold"),
+        axis.text.y  = element_text(size=10,face="bold"),
+        axis.title.x = element_text(size=12,face="bold"),
+        axis.title.y = element_text(size=12,face="bold"))
+
+#### Study Area Sizes ####
+# Define the coordinate reference system
+equal_area_crs <- "EPSG:8857"
+
+risk_maps_area <- risk_maps.sf %>%
+  st_transform(crs= equal_area_crs) %>%
+  mutate(risk_map_area_km2 = as.numeric(st_area(geometry))/1e6)
+
+results <- risk_maps_area %>%
+  st_drop_geometry() %>%
+  select(first_author,year,file_name,risk_map_area_km2)
+
+head(results)
+
+results
+total_combined_area_km2 <- risk_maps.sf %>%
+  st_transform(crs = equal_area_crs) %>%
+  st_make_valid() %>%
+  st_union() %>%                   # Dissolves all polygons into one unified shape
+  st_area() %>%                    # Calculates total area
+  as.numeric() / 1e6               # Converts m² to km²
+
+# Print result
+cat("Total unique area covered by risk maps:", round(total_combined_area_km2, 2), "km²\n")
+
+study_area_plot_log<-ggplot(data=results,
+                            aes(x=log(risk_map_area_km2)))+
+  geom_histogram(fill="coral1",color="white",bins=50)+
+  labs(x="Study Area Size / km2",
+       y="Frequency")+
+  theme_minimal()+
+  theme(axis.text.x  = element_text(size=10,face="bold"),
+        axis.text.y  = element_text(size=10,face="bold"),
+        axis.title.x = element_text(size=12,face="bold"),
+        axis.title.y = element_text(size=12,face="bold"))
+
+
+total_combined_area_km2 <- risk_maps.sf %>%
+  st_transform(crs = equal_area_crs) %>%
+  st_make_valid() %>%
+  st_union() %>%                   # Dissolves all polygons into one unified shape
+  st_area() %>%                    # Calculates total area
+  as.numeric() / 1e6               # Converts m² to km²
+
+# Print result
+cat("Total unique area covered by risk maps:", round(total_combined_area_km2, 2), "km²\n")
+
+write.csv(results, file="study_areas.csv",row.names=FALSE)
+
+
+
+#### Study Period Lengths ####
+length<-read.csv("Risk Map Features/Study Length.csv",header=TRUE)
+head(length)
+
+# Remove NAs
+length <- length %>%
+  mutate(study_length = as.numeric(study_length))%>%
+  filter(!is.na(study_length))
+
+#### Conflict Types ####
+
+conflicts <- read.csv("Risk Map Features/conflict_types.csv",header=TRUE)
+head(conflicts)
+
+# Switch to long format with semicolon delimiter in boxes
+conflicts_long <- conflicts %>%
+  separate_longer_delim(conflict_type,delim = ";") %>% # expand ; delimiters
+  mutate(conflict_type = str_trim(conflict_type)) %>% # get rid of whitespaces
+  mutate(conflict_type = str_to_lower(conflict_type)) %>% # Make everything lowercase
+  mutate(conflict_type = str_replace_all(conflict_type, " ", "_")) %>% # replace all spaces with underscore
+  mutate(conflict_type = str_replace_all(conflict_type, "-", "_")) %>% # replace all dashes with underscore
+  mutate(conflict_type = str_replace_all(conflict_type, "beekeping", "beekeeping")) %>%
+  mutate(conflict_type = str_replace_all(conflict_type, "lviestock", "livestock")) %>%
+  mutate(conflict_type = str_replace_all(conflict_type, "elephant_deaths", "animal_mortality")) %>%
+  mutate(conflict_type = str_replace_all(conflict_type, "property_damage", "property")) %>%
+  mutate(conflict_type = str_replace_all(conflict_type, "feeding", "anthropogenic_food_sources")) %>%
+  mutate(conflict_type = str_replace_all(conflict_type, "bird_feeders", "anthropogenic_food_sources")) %>%
+  mutate(conflict_type = str_replace_all(conflict_type, "snakebite", "humans")) %>%
+  mutate(conflict_type = str_to_title(conflict_type)) %>%
+  mutate(conflict_type = str_replace_all(conflict_type, "_", " ")) 
+
+summary(conflicts_long)
+
+unique(conflicts_long$conflict_type)
+
+
+
+#### Data Sources ####
+sources <- read.csv("Risk Map Features/data_source.csv",header=TRUE)
+head(sources)
+
+# Switch to long format with semicolon delimiter in boxes
+sources <- sources %>%
+  separate_longer_delim(summarised,delim = ";") %>% # expand ; delimiters
+  mutate(summarised=fct_rev(fct_inorder(summarised))) %>%
+  mutate(summarised = str_trim(summarised)) %>% # get rid of whitespaces
+  mutate(summarised = str_to_lower(summarised)) %>% # Make everything lowercase
+  mutate(summarised = str_replace_all(summarised, "-", " "))  %>% # replace all dashes with spaces
+  mutate(summarised = str_replace_all(summarised, "^citizen sighitngs$", "citizen reports")) %>%
+  mutate(summarised = str_replace_all(summarised, "^citizen science databases$", "citizen reports")) %>%
+  mutate(summarised = str_replace_all(summarised, "^citizen complaints$", "citizen reports")) %>%
+  mutate(summarised = str_replace_all(summarised, "^focus grouos$", "focus groups")) %>%
+  mutate(summarised = str_replace_all(summarised, "^interveiws$", "interviews")) %>%
+  mutate(summarised = str_replace_all(summarised, "^forest departments$", "government databases")) %>%
+  mutate(summarised = str_replace_all(summarised, "^ngo databses$", "ngo databases")) %>%
+  mutate(summarised = str_replace_all(summarised, "^hunting data$", "hunter reports")) %>%
+  mutate(summarised = str_replace_all(summarised, "^hunting records$", "hunter reports")) %>%
+  mutate(summarised = str_replace_all(summarised, "^votes$", "voting records")) %>%
+  mutate(summarised = str_replace_all(summarised, "^gps$", "GPS tracking")) %>%
+  mutate(summarised = str_replace_all(summarised, "^genetics$", "genetic sampling")) %>%
+  mutate(summarised = str_replace_all(summarised, "^open datasets$", "open databases")) %>%
+  mutate(summarised = str_replace_all(summarised, "^interviews$", "field surveys")) %>%
+  mutate(summarised = str_replace_all(summarised, "^questionnaires$", "field surveys")) %>%
+  mutate(summarised = str_replace_all(summarised, "^questionnairs$", "field surveys")) %>% # In the papers, these were rarely distinguished
+  filter(summarised != "") %>% # remove that one value for ""
+  mutate(summarised = str_to_title(summarised)) %>%
+  mutate(summarised = str_replace_all(summarised, "_", " ")) %>%
+  mutate(summarised = str_replace_all(summarised, "Gps", "GPS")) %>%
+  distinct(title, summarised, .keep_all=TRUE) # remove duplicates
+
+summary(sources)
+unique(sources$summarised)
+
+#### Mapped Species ####
+
+mapped_species <- read.csv("Risk Map Features/factors_influencing_conflict_expanded_3.csv",header=TRUE)
+head(mapped_species)
+
+# Switch to long format with semicolon delimiter in boxes
+mapped_species <- mapped_species %>%
+  separate_longer_delim(species,delim = ";") %>% # expand ; delimiters
+  mutate(species = str_trim(species)) %>% # get rid of whitespaces
+  mutate(species = str_to_lower(species)) %>% # Make everything lowercase
+  #  filter(species != "") %>% # remove that one value for ""
+  mutate(species = str_replace_all(species, " ", "_"))  %>%
+  mutate(species = str_replace_all(species, "carnivores_generally_-_red_foxes", "red_foxes")) %>%
+  mutate(species = str_replace_all(species, "lions,_spotted_hyenas,_leopards", "lions;hyenas;leopards")) %>%
+  mutate(species = str_replace_all(species, "lions,_leopards,_spotted_hyenas", "lions;leopards;spotted_hyenas")) %>%
+  separate_longer_delim(species,delim = ";") %>% # expand ; delimiters again because of previous
+  mutate(species = str_replace_all(species, c(
+    
+    # Bears
+    "^(brown_bear_-_ursus_arctos|tibetan_brown_bear_-_ursus_arctos_pruinosus|himalayan_brown_bear_-_ursus_arctos_isabellinus|himalayan_brown_bear_-_ursus_arctos|brown_bear|brown_bears|brown_bears_-_ursus_arctos|grizzly_bears_-_ursus_arctos)$" = "Brown Bear or Grizzly Bear",
+    "^(asiatic_black_bear_-_ursus_thibetanus|himalayan_black_bear_-_ursus_thibetanus_laniger|asiatic_black_bears_-_ursus_thibetanus|himalayan_black_bear_-_ursus_thibetanus|black_bear_-_ursus_thibetanus|himalayan_black_bear)$" = "Asiatic Black Bear",
+    "^(american_black_bears_-_ursus_americanus|american_black_bear_-_ursus_americanus)$" = "American Black Bear",
+    "^(sloth_bear|sloth_bears_-_melanursus_ursinus|sloth_bear_-_melursus_ursinus)$" = "Sloth Bear",
+    "^(andean_bear_-_tremarctos_ornatus)$"                                      = "Andean Bear",
+    "^(malayan_sun_bear_-_helarctos_malayanus)$"                                = "Sun Bear",
+    
+    # Canids
+    "^dhole_-_cuon_alpinus|wild_dog_-_cuon_alpinus$"                            = "Dhole",
+    "^Wolf_-_canis_lupus|wolves_-_canis_spp.|wolves|mexican_wolf_-_canis_lupus_baileyi|european_wolves|european_wolf|wolf|wolf_-_canis_lupus|iberian_wolf_-_canis_lupus_signatus|indian_wolf|grey_wolf_-_canis_lupus|grey_wolves|wolves_-_canis_lupus$" = "Wolf",
+    "^indian_fox$"                                                              = "Indian Fox",
+    "^wild_dog_-_lycaon_pictus$"                                                = "African Wild Dog",
+    "^jackals_-_canis_mesomelas|black-backed_jackals_-_canis_mesomelas|black-_backed_jackals_-_canis_mesomelas|black-_backed_jackal_-_canis mesomelas|black-backed_jackal_-_canis_mesomelas$" = "Black-Backed Jackal",
+    "^red_foxes$"                                                               = "Red Fox",
+    "^jackals_-_canis_aureus|golden_jackals$"                                   = "Golden Jackal",
+    "^raccoon_dogs_-_nyctereutes_procyonoides$"                                 = "Raccoon Dog",
+    "^coyotes_-_canis_latrans|coyotes|coyote_-_canis_latrans$"                  = "Coyote",
+    "^tibetan_fox_-_vulpes_ferrilata$"                                          = "Tibetan Fox",
+    "^feral/domestic_dog$"                                                      = "Stray Dog",
+    
+    "^asian_elephant_-_elephas_maximus$"                                        = "Asian Elephant", 
+    "^asian_elephants$"                                                         = "Asian Elephant",                                                                                              
+    "^asian_elephants_-_elephas_maximus$"                                       = "Asian Elephant",                                                                      
+    "^asian_elephant$"                                                          = "Asian Elephant",                                                                                         
+    "^asian_elephants$"                                                         = "Asian Elephant", 
+    "^african_elephant_-_loxodonta_africana$"                                   = "African Elephant",                                                                  
+    "^african_elephants_-_loxodonta_africana$"                                  = "African Elephant",                                                                 
+    "^unspecified_but_african_elephant_-_loxodonta_africana$"                   = "African Elephant",                                                  
+    "^african_elephants$"                                                       = "African Elephant",                                                                                      
+    "^african_savanna_elephants_-_loxodonta_africana$"                          = "African Elephant",                                                         
+    "^forest_elephants_-_loxodonta_cyclotis$"                                   = "Forest Elephant", 
+    
+    "^sika_deer_-_cervus_nippon$"                                               = "Sika Deer",    
+    "^sika_deer$"                                                               = "Sika Deer",                                                                                              
+    
+    "^gaurs$"                                                                   = "Gaur",
+    "^gaur_bison$"                                                              = "Gaur",                                                                                             
+    
+    "^african_buffalo_-_syncerus_caffer$"                                       = "African Buffalo",                                                                      
+    "^nilgai$"                                                                  = "Nilgai",                                                                                                 
+    "^indian_bison$"                                                            = "Indian Bison",                                                                                           
+    "^deer_species$"                                                            = "Undefined Deer Species",  
+    "^chital$"                                                                  = "Chital",                                                                                                 
+    "^himalayan_goral$"                                                         = "Himalayan Goral",  
+    "^northern_red_muntjac$"                                                    = "Northern Red Muntjac",  
+    "^northern_red_muntjac_-_muntiacus_vaginalis$"                              = "Northern Red Muntjac",                                                             
+    "^red_deer$"                                                                = "Red Deer",                                                                                               
+    "^fallow_deer$"                                                             = "Fallow Deer",  
+    "^rocky_mountain_elk_-_cervus_canadensis_nelsoni$"                          = "Elk",                                                         
+    "^roosevelt_elk_-_c._c._roosevelti$"                                        = "Elk",           # I said, no subspecies                                                            
+    "^tule_elk_-_c._c._nannodes$"                                               = "Elk",                         
+    "^tibetan_wild_ass_-_equus_kiang$"                                          = "Tibetan Wild Ass",                                                                         
+    "^tibetan_antelope_-_pantholops_hodgsonii$"                                 = "Tibetan Antelope",                                                                
+    "^tibetan_gazelle_-_procapra_picticaudata$"                                 = "Tibetan Gazelle",  
+    "^barking_deer$"                                                            = "Barking Deer",                                                                                           
+    "^grey_duiker$"                                                             = "Grey Duiker", 
+    
+    "^sambar$"                                                                  = "Sambar Deer",                                                                                                 
+    "^southeast_asian_sambar_-_cervus_equinus$"                                 = "Sambar Deer",  
+    "^sambar_deer_-_rusa_unicolor$"                                             = "Sambar Deer",   
+    
+    "^blue_sheep_-_pseudois_nayaur$"                                            = "na",   # Was blue sheep mapped for conflict? I think it was just distribution for the snow leopard conflict 
+    
+    "^wild_boars_-_sus_scrofa$"                                                 = "Wild Boar",                                                                                
+    "^wild_pig_-_sus_scrofa$"                                                   = "Wild Boar",                                                                                  
+    "^feral_pig$"                                                               = "Wild Boar",                                                                                              
+    "^wild_pig$"                                                                = "Wild Boar",                                                                                               
+    "^wild_boar_-_sus_scrofa$"                                                  = "Wild Boar",                                                                                 
+    "^wild_boar$"                                                               = "Wild Boar",
+    "^wild_boars$"                                                              = "Wild Boar",                                                                                             
+    
+    "^tiger$"                                                                   = "Tiger",
+    "^royal_bengal_tiger_-_panthera_tigris_tigris$"                             = "Tiger",                                                            
+    "^tigers$"                                                                  = "Tiger",   
+    "^bengal_tiger_-_panthera_tigris_tigris$"                                   = "Tiger",                                                                  
+    "^tiger_-_panthera_tigris$"                                                 = "Tiger",  
+    "^amur_tigers$"                                                             = "Tiger",                                                                                            
+    "^sumatran_tiger$"                                                          = "Tiger",                                                                                         
+    
+    "^common_leopard$"                                                          = "Leopard",                                                                                         
+    "^leopards$"                                                                = "Leopard",   
+    "^leopard_-_panthera_pardus$"                                               = "Leopard",  
+    "^indian_leopard$"                                                          = "Leopard",  
+    "^indian_leopard_-_panthera_pardus_fusca$"                                  = "Leopard",                                                                 
+    "^persian_leopard_-_panthera_pardus_tulliana/saxicolor_-_depending_on_classifier$"   = "Leopard",                         
+    "^leopards_-_panthera_pardus_saxicolor$"                                    = "Leopard",        
+    "^clouded_leopards$"                                                        = "Leopard",                                                                                       
+    "^common_leopards$"                                                         = "Leopard",  
+    "^common_leopard_-_panthera_pardus$"                                        = "Leopard",                                                                       
+    "^persian_leopard_-_panthera_pardus_saxicolor$"                             = "Leopard",                                                            
+    "^leopards_-_panthera_pardus$"                                              = "Leopard",      
+    "^leopard$"                                                                 = "Leopard",    
+    
+    "^snow_leopard_-_panthera_uncia$"                                           = "Snow Leopard",                                                                          
+    "^snow_leopards_-_panthera_uncia$"                                          = "Snow Leopard",                                                                         
+    "^snow_leopards$"                                                           = "Snow Leopard", 
+    
+    "^jaguar$"                                                                  = "Jaguar",   
+    "^jaguar_-_panthera_onca$"                                                  = "Jaguar",                                                                                 
+    "^jaguars_-_panthera_onca$"                                                 = "Jaguar",                                                                                
+    
+    "^cheetah_-_acinonyx_jubatus$"                                              = "Cheetah", 
+    "^cheetahs_-_acinonyx_jubatus$"                                             = "Cheetah",                                                                            
+    
+    "^puma_-_puma_concolor$"                                                    = "Puma",                                                                                   
+    "^cougars_-_puma_concolor$"                                                 = "Puma",                                                                                
+    "^puma$"                                                                    = "Puma",                                                                                                   
+    "^pumas$"                                                                   = "Puma",
+    
+    "^african_lion_-_panthera_leo_-_though_it's_a_bit_unclear$"                 = "African Lion",                                                
+    "^african_lions_-_panthera_leo$"                                            = "African Lion",     
+    "^african_lion_-_panthera_leo$"                                             = "African Lion",                                                                            
+    "^lions_-_panthera_leo$"                                                    = "African Lion", 
+    
+    "^eurasian_lynx_-_lynx_lynx$"                                               = "Eurasian Lynx",  
+    "^lynx_-_lynx_lynx$"                                                        = "Eurasian Lynx",                                                                                       
+    
+    "^leopard_cat_-_prionailurus_bengalensis$"                                  = "Leopard Cat",  
+    "^leopard_cat$"                                                             = "Leopard Cat",     
+    
+    "^asian_golden_cat$"                                                        = "Asian Golden Cat",                                                                                       
+    "^marbled_cat_-_pardofeilis_marmorata$"                                     = "Marbled Cat",                                                                    
+    "^caracal$"                                                                 = "Caracal", 
+    "^caracal_-_felis_caracal$"                                                 = "Caracal",                                                                                
+    
+    "^civet_cat_-_civettictis_civetta$"                                         = "Civet Cat",                                                                        
+    "^genet_cat_-_genetta_genetta$"                                             = "Genet Cat", 
+
+    "^langur$"                                                                  = "Langur",
+    "^langurs$"                                                                 = "Langur", 
+    "^hanuman_langur$"                                                          = "Hanuman Langur",
+    
+    "^phayre's_leaf-monkey/sparrow/crow_-_trachypithecus_phayrei/passer_ss/corvus_ss$"   = "Phayre's Leaf Monkey",                         
+    "^blue_monkey_-_cercopithecus_mitis$"                                       = "Blue Monkey",                                                                      
+    "^velvet_monkey_-_chlorocebus_pygerythrus$"                                 = "Vervet Monkey",                                                                
+    "^galagos$"                                                                 = "Galagos",     
+    
+    "^chacma_baboon$"                                                           = "Chacma Baboon",    
+    "^yellow_baboon_-_papio_cynocephalus$"                                      = "Yellow Baboon",                                                                     
+    "^hamadryas_baboon_-_papio_hamadryas$"                                      = "Hamadryas Baboon",     
+    
+    "^sulawesi_crested_black_macaques_-_macaca_nigra$"                          = "Sulawesi Crested Black Macaque",                                                         
+    "^japanese_macaques$"                                                       = "Japanese Macaque",     
+    "^tibetan_macaque_-_macaca_thibetana$"                                      = "Tibetan Macaque",                                                                     
+    "^long-tailed_macaques$"                                                    = "Long Tailed Macaque", 
+    "^rhesus_macaque$"                                                          = "Rhesus Macaque",   
+    "^rhesus_monkeys_-_macaca_mulatta$"                                         = "Rhesus Macaque",    
+    "^rhesus_macaques$"                                                         = "Rhesus Macaque",                                                                                        
+    "^rhesus_macaque_-_macaca_mulatta$"                                         = "Rhesus Macaque",     
+    
+    "^primates$"                                                                = "Undefined Primates",           # I think I also worked this out Mapping human-wildlife conflict hotspots in a transboundary landscape, Eastern Himalaya                                                                                    
+    
+    "^venomous_snakes$"                                                         = "Snakes",  
+    "^echis_carinatus$"                                                         = "Snakes",                                                                                        
+    "^macrovipera_lebetinus$"                                                   = "Snakes",                                                                                  
+    "^pseudocerastes_persicus$"                                                 = "Snakes",                                                                                
+    "^naja_oxiana$"                                                             = "Snakes", 
+    "^black_mamba_-_dendroaspis_polylepis$"                                     = "Snakes",                                                                    
+    "^green_mamba_-_dendroaspis_angusticepts$"                                  = "Snakes",                                                                 
+    "^twig_snake_-_thelotornis_capensis_capensis$"                              = "Snakes",                                                             
+    "^boomslang_-_dispholidus_typus$"                                           = "Snakes",                                                                          
+    "^stiletto_snake_-_atractaspis_bibronii$"                                   = "Snakes",                                                                  
+    "^snouted_cobra_-_naja_annulifera$"                                         = "Snakes",                                                                        
+    "^mozambique_spitting_cobra_-_naja_mossambica$"                             = "Snakes",                                                            
+    "^forest_cobra_-_naja_melanoleuca$"                                         = "Snakes",                                                                        
+    "^black-necked_spitting_cobra_-_naja_nigricollis$"                          = "Snakes",                                                         
+    "^night_adder_-_causus_rhombeatus$"                                         = "Snakes",                                                                        
+    "^puff_adder_-_bitis_arietans_arietans$"                                    = "Snakes",                                                                   
+    "^gaboon_adder_-_bitis_gabonica$"                                           = "Snakes",                                                                          
+    "^usambara_vine_snake_-_thelotornis_usambaricus$"                           = "Snakes",   
+    "^timber_rattlesnakes_-_crotalus_horridus$"                                 = "Snakes",                                                                
+    "^snakes$"                                                                  = "Snakes",                                                                                                 
+    
+    "Snakes" = "na",                                                            # We're getting rid of reptiles now
+    
+    "^nile_crocodile_-_crocodylus_niloticus$"                                   = "na", 
+    "^marsh_crocodile_-_crocodylus_palustris$"                                  = "na",                                                                 
+    
+    "^hippopotamus_-_hippopotamus_amphibius$"                                   = "Hippopotamus",  
+    "^hippopotamus$"                                                            = "Hippopotamus", 
+    
+    "^greater_one-horned_rhino_-_rhinoceros_unicornis$"                         = "Greater One-Horned Rhinoceros",                                                        
+    "^rhinoceros$"                                                              = "Greater One-Horned Rhinoceros",                                                                                             
+    
+    "^striped_hyena$"                                                           = "Striped Hyena", 
+    "^striped_hyenas$"                                                          = "Striped Hyena",                                                                                         
+    "^brown_hyena_-_hyaena_brunnea$"                                            = "Brown Hyena",                                                                           
+    "^spotted_hyenas_-_crocuta_crocuta$"                                        = "Spotted Hyena",                                                                       
+    "^spotted_hyaenas_-_crocuta_crocuta$"                                       = "Spotted Hyena",    
+    "^spotted_hyenas$"                                                          = "Spotted Hyena",
+    "^spotted_hyena_-_crocuta_crocuta$"                                         = "Spotted Hyena",  
+    
+    
+    "^eurasian_beaver$"                                                         = "Eurasian Beaver",
+    "^eurasian_beaver_-_castor_fiber$"                                          = "Eurasian Beaver",                                                                         
+    
+    "^rodents$"                                                                 = "Undefined Rodents",                                                                                                
+    
+    "^indian_crested_porcupine$"                                                = "Indian Crested Porcupine", 
+    "^chinese_porcupine_-_hystrix_hodgsoni$"                                    = "Chinese Porcupine",                                                                   
+    "^cape_porcupine$"                                                          = "Cape Porcupine",                                                                                         
+    
+    "^white-eared_opossum_-_didelphis_albiventris$"                             = "White Eared Opossum", 
+    "^virginia_opossum_-_didelphis_virginiana$"                                 = "Virginia Opossum",                                                                
+    
+    "^european_rabbit_-_oryctolagus_cuniculus$"                                 = "European Rabbit",   
+    
+    "^european_ground_squirrel_-_spermophilus_citellus$"                        = "European Ground Squirrel",   
+    
+    "^raccoon_-_procyon_lotor$"                                                 = "Raccoon",                                                                                
+    
+    "^42_taxa_incl._reptiles,_birds,_amphibians,_and_mammals_-_most_common:_south_american_coati_-_nasua_nasua" = "Multiple localised Brazilian Species",
+    
+    "^everything$"                                                              = "Indian Animals",    # I actually did figure out which animals it was, have a look at this later on                                                                                         
+
+    "^himalayan_yellow-throated_marten$"                                        = "Himalayan Yellow-Throated Marten",  
+    
+    "^grey_mongoose_-_herpestes_ichneumon$"                                     = "Grey Mongoose",                                                                    
+    
+    "^honey_badgers$"                                                           = "Honey Badger",                                                                                          
+    "^honey_badger$"                                                            = "Honey Badger",                                                                                           
+    
+    "^masked_palm_civet_-_paguma_larvata$"                                      = "Masked Palm Civet",  
+    
+    "^cape_clawless_otter$"                                                     = "Cape Clawless Otter",                                                                                    
+    
+    "^muscovy_duck_-_cairina_moschata$"                                         = "na",       # We're not including birds   
+    "^saker_falcon_-_falco_cherrug$"                                            = "na",        # No Birds                                                                   
+    "^upland_buzzard_-_buteo_hemilasius$"                                       = "na",       # NO birds                                                               
+    "^black-necked_crane_-_grus_nigricollis$"                                   = "na",     # I said, NO BIRDS (sadly)    
+    "^peafowls$"                                                                = "na",                       # NO BIRDS!                                                                        
+    "^others$"                                                                  = "Undefined"                       # Urgh Assessing Patterns of Human-Wildlife Conflicts and Compensation around a Central Indian Protected Area                                                                          
+  ))) %>%
+  distinct(title, species, .keep_all=TRUE) # remove duplicates
+summary(mapped_species)
+unique(mapped_species$species)
+
+
+#### Spatial Modelling ####
+spatial_modelling <- read.csv("Risk Map Features/spatial_modelling.csv",header=TRUE)
+head(spatial_modelling)
+
+# Order Approach Values
+unique(spatial_modelling$approach)
+
+spatial_modelling <- spatial_modelling %>%
+  mutate(approach = str_to_title(approach)) %>%
+  mutate(approach = str_replace_all(approach, "_", " ")) %>%
+  mutate(approach = str_replace_all(approach, "Getis-ord", "Getis-Ord")) %>%
+  mutate(approach = str_replace_all(approach, c(
+    "Agent-based Models"                                             = "Agent-based models",
+    "Analytic Hierarchy Process"                                     = "Decision-based models",
+    "Bayesian Models"                                                = "Bayesian Models",
+    "Bernoulli Spatial Scan Statistic"                               = "",
+    "Bivariate Chloropleth Mapping"                                  = "",
+    "Boosted Regression Trees"                                       = "SDMs",
+    "Circuit Modelling"                                              = "Circuit Modelling",
+    "Clustering"                                                     = "",
+    "Conditional Autoregression Models"                              = "",
+    "Custom equation/algorithm"                                      = "",
+    "Density Surface Mapping"                                        = "",
+    "Dominance-based Rough Set Approach"                             = "",
+    "Ecological Niche Models"                                        = "SDMs",
+    "Emerging Hot Spots Analysis"                                    = "Hotspot Analyses",
+    "Ensemble Models"                                                = "Ensemble SDMs",
+    "Favourability Function"                                         = "",
+    "Forest Based and Boosted Classification Technique"              = "SDMs",
+    "General Additive Models"                                        = "",
+    "General Niche Environment System Factor Analysis"               = "",
+    "Generalised Linear Models"                                      = "",
+    "Getis-ord Gi/Gi* Statistics"                                    = "",
+    "GIS Modelling Technique"                                        = "",
+    "Heat Maps"                                                      = "Hotspot Analyses",
+    "Hidden Markov Models"                                           = "",
+    "Information Theoretic Model Selection Procedure"                = "",
+    "Inhomogenous Poisson Point Processes"                           = "",
+    "Inverse Distance Weighting"                                     = "",
+    "Jenks Natural Breaks"                                           = "",
+    "K-means Unsupervised Clustering Algorithm"                      = "",
+    "Kernel Density Analyses"                                        = "Hotspot Analyses",
+    "Kulldorff Statistic"                                            = "",
+    "Local Indicator of Spatial Association"                         = "",
+    "Mann-Kendall Trend Test"                                        = "",
+    "Matched-pair Designs"                                           = "",
+    "Maximum Entropy"                                                = "SDMs",
+    "Minimum Convex Polygons"                                        = "Geometric Analyses",
+    "Monte-Carlo Simulations"                                        = "",
+    "Moran's I statistic"                                            = "",
+    "Moving Window"                                                  = "",
+    "Multi-Criteria Decision Making"                                 = "",
+    "Multiple Rings Buffer Analysis"                                 = "",
+    "Multivariate Analyses"                                          = "",
+    "Nearest Neighbour Test"                                         = "Nearest Neighbour",
+    "Occupancy Modelling"                                            = "",
+    "Optimised Hotspots Analysis Tool"                               = "Hotspot Analyses",
+    "Ordinal Spatial Scan Statistic"                                 = "",
+    "Other Machine Learning Models"                                  = "",
+    "Other Regression Models"                                        = "",
+    "Overlaps/Intersections"                                         = "",
+    "Partitioned Mahalanobis D (k) Analysis"                         = "",
+    "Pearson Correlations"                                           = "",
+    "Random Forest"                                                  = "SDMs",
+    "Raster Calculator Tool"                                         = "",
+    "Resistance Surface Modelling and Gradient"                      = "",
+    "Resource Selection Probability Functions"                       = "",
+    "Ripley's K-function"                                            = "",
+    "Robust Geographic Profiling Method"                             = "",
+    "Rule-based Models"                                              = "Rules-based Models",
+    "SatScan"                                                        = "",
+    "Single-sample Discriminant-function Analysis"                   = "",
+    "Single-variable Index"                                          = "",
+    "Spatial Absorbing Markov Chains"                                = "",
+    "Spatial Grid Analysis"                                          = "",
+    "Spatial Kriging"                                                = "",
+    "Spatially Explicity Landscape Event Simulator"                  = "",
+    "Spline Method"                                                  = "",
+    "Thiessen Polygons"                                              = "Geometric Analyses",
+    "Univariate Models"                                              = "",
+    "Univariate Scaling Analysis"                                    = "",
+    "Use-availability Framework"                                     = "",
+    "Utilisation Probability Distribution"                           = "",
+    "Value Averaging"                                                = "",
+    "Weighted Linear combination"                                    = "",
+    "Zero-altered Negative Binomial Models"                          = "",
+    "Zero-inflated Negative Binomial Model"                          = ""
+  ))) %>%
+  arrange(desc(sum), approach)
+
+
+
+
+
+spatial_modelling <- spatial_modelling %>%
+  mutate(approach = str_to_title(approach)) %>%
+  mutate(approach = str_replace_all(approach, "_", " ")) %>%
+  mutate(approach = str_replace_all(approach, "Getis-ord", "Getis-Ord")) %>%
+  arrange(desc(sum), approach)
+
+
+#### Environmental/Predictor Data ####
+predictors <- read.csv("Risk Map Features/predictor_data.csv",header=TRUE)
+head(predictors)
+
+predictors <- predictors[order(predictors$shortened),]
+
+predictors <- predictors %>%
+  mutate(shortened = str_replace_all(shortened, c("human population ndvi"="human population; ndvi")))%>%
+  separate_longer_delim(shortened,delim = ";") %>% # expand ; delimiters
+  mutate(shortened = str_trim(shortened)) %>% # get rid of whitespaces
+  mutate(shortened = str_to_lower(shortened)) %>% # Make everything lowercase
+  mutate(shortened = str_replace_all(shortened, "_", " ")) %>% # Replace spaces with underscores
+  filter(shortened != "") %>% # remove that one value for ""
+  filter(shortened != "na") %>% # remove that one value for ""
+  mutate(shortened = str_replace_all(shortened, c(
+    "distance to" = "proximity to",
+    "(proximty|proxmiity)" = "proximity",
+    " ti " = " to ",
+    "(characeristics|characteristcs)"                                           = "characteristics",
+    "(landcsape|landsacpe)"                                                     = "landscape",
+    
+    "^proximity to rivers$"                                                     = "proximity to water bodies",
+    "^proximity to river$"                                                      = "proximity to water bodies",
+    "^proximity to water$"                                                      = "proximity to water bodies",
+    "^proximity to water bodies$"                                               = "proximity to water bodies",
+    
+    "^proximity to roads$"                                                      = "proximity to linear infrastructure",
+    "^proximity to road$"                                                       = "proximity to linear infrastructure",
+    "^proximity to track$"                                                      = "proximity to linear infrastructure",
+    "^proximity to tracks$"                                                     = "proximity to linear infrastructure",
+    "^proximity to path$"                                                       = "proximity to linear infrastructure",
+    "^proximity to paths$"                                                      = "proximity to linear infrastructure",
+    "^proximity to roads and other tracks$"                                     = "proximity to linear infrastructure",
+    "^proximity to trails$"                                                     = "proximity to linear infrastructure",
+    "^proximity to railways$"                                                   = "proximity to linear infrastructure",
+    
+    "^proximity to animal presence$"                                            = "proximity to target animal presence",
+    "^proximity to target animal occurrence$"                                   = "proximity to target animal presence",
+    "^proximity to target animal presence$"                                     = "proximity to target animal presence",
+    "^proximity to target animal abundance$"                                    = "proximity to target animal presence",
+    
+    "^proximity to urban$"                                                      = "proximity to non-farm human infrastructure",
+    "^proximity to settlements$"                                                = "proximity to non-farm human infrastructure",
+    "^proximity to other infrastructure$"                                       = "proximity to non-farm human infrastructure",
+    "^proximity to fences$"                                                     = "proximity to non-farm human infrastructure",
+    "^proximity to fneces$"                                                     = "proximity to non-farm human infrastructure",
+    "^proximity to vilalge$"                                                    = "proximity to non-farm human infrastructure",
+    "^proximity to human settlements$"                                          = "proximity to non-farm human infrastructure",
+    
+    "^proximity to plantations$"                                                = "proximity to agriculture",
+    "^proximity to cropland$"                                                   = "proximity to agriculture",
+    "^proximity to croplands$"                                                  = "proximity to agriculture",
+    "^proximity to farmland$"                                                   = "proximity to agriculture",
+    "^proximity to farmlands$"                                                  = "proximity to agriculture",
+    "^proximity to grazing land$"                                               = "proximity to agriculture",
+    "^proximity to pasture-hay$"                                                = "proximity to agriculture",
+    "^proximity to cropland and farmland$"                                      = "proximity to agriculture",
+    "^proximity to beddings sites$"                                             = "proximity to agriculture",
+    "^proximity to livestock$"                                                  = "proximity to agriculture",
+    "^proximity to corpland$"                                                   = "proximity to agriculture",
+    "^proximity to gardens$"                                                    = "proximity to agriculture",
+    "^proximity to calving and lambing area$"                                   = "proximity to agriculture",
+    
+    "^proximity to forests$"                                                    = "proximity to natural areas",
+    "^proximity to grassland$"                                                  = "proximity to natural areas",
+    "^proximity to forest$"                                                     = "proximity to natural areas",
+    "^proximity to scrublands$"                                                 = "proximity to natural areas",
+    "^proximity to habitat$"                                                    = "proximity to natural areas",
+    "^proximity to hills$"                                                      = "proximity to natural areas",
+    "^proximity to shrubland$"                                                  = "proximity to natural areas",
+    "^proximity to mixed transformed areas$"                                    = "proximity to natural areas",
+    "^proximity to grasslands$"                                                 = "proximity to natural areas",
+    "^proximity to dense vegetation$"                                           = "proximity to natural areas",
+    
+    "^proximity to protected areas$"                                            = "proximity to protected areas and other managed zones",
+    "^proximity to protected area$"                                             = "proximity to protected areas and other managed zones",
+    "^proximity to site boundary$"                                              = "proximity to protected areas and other managed zones",
+    "^proximity to hunting areas$"                                              = "proximity to protected areas and other managed zones",
+    
+    "^landscape sructure$"                                                      = "landscape characteristics",
+    "^cropland structure$"                                                      = "landscape characteristics",
+    "^landscape characteristics$"                                               = "landscape characteristics",
+    "^fence characteristics$"                                                   = "landscape characteristics",
+    
+    "^temperature$"                                                             = "climate",
+    "^precipitation$"                                                           = "climate",
+    "^cliamte$"                                                                 = "climate",
+    "^solar radiation$"                                                         = "climate",
+    
+    "^elevaiton$"                                                               = "topography",
+    "^terrain ruggedness$"                                                      = "topography",
+    "^elevation$"                                                               = "topography",
+    "^slope$"                                                                   = "topography",
+    "^aspect$"                                                                  = "topography",
+    "^ruggedness$"                                                              = "topography",
+    "^other topography$"                                                        = "topography",
+    "^sea level$"                                                               = "topography",
+    
+    "^proximity to .*"                                                          = "proximity to landscape features", # ?
+    
+    "^landscape structure$"                                                     = "landscape characteristics",
+    "^landscape characteristics$"                                               = "landscape characteristics",
+    "^lulc$"                                                                    = "landscape characteristics",
+    
+    "^farming practices$"                                                       = "agricultural practices and characteristics",
+    "^crop type$"                                                               = "agricultural practices and characteristics",
+    "^boma construction$"                                                       = "agricultural practices and characteristics",
+    "^livestock density$"                                                       = "agricultural practices and characteristics",
+    "^cropland productivitity|$"                                                = "agricultural practices and characteristics",
+    "^livestock abundance$"                                                     = "agricultural practices and characteristics",
+    "^livestock practices$"                                                     = "agricultural practices and characteristics",
+    "^livestock availability$"                                                  = "agricultural practices and characteristics",
+    "^rigorous combination of farmland characteristics$"                        = "agricultural practices and characteristics",
+    "^monetary loss$"                                                           = "agricultural practices and characteristics",
+    "^cropland practices$"                                                      = "agricultural practices and characteristics",
+    "^livestock densities$"                                                     = "agricultural practices and characteristics",
+    "^farmland productivity$"                                                   = "agricultural practices and characteristics",
+    
+    "^mitigation measures$"                                                     = "employment of mitigation measures",
+    "^guardian dogs$"                                                           = "employment of mitigation measures",
+    "^alarm presence$"                                                          = "employment of mitigation measures",
+    "^number of guardian dogs$"                                                 = "employment of mitigation measures",
+    "^mitigation mesaures$"                                                     = "employment of mitigation measures",
+    "^proximity to alarms$"                                                     = "employment of mitigation measures",
+    "^proximity to snares$"                                                     = "employment of mitigation measures",
+    
+    "^human encounter rate$"                                                    = "human behaviour",
+    "^human activity$"                                                          = "human behaviour",
+    "^social tolerance$"                                                        = "human behaviour",
+    
+    "^disturbance$"                                                             = "human footprint",
+    "^human footprint$"                                                         = "human footprint",
+    "^road length$"                                                             = "human footprint",
+    "^ndbi$"                                                                    = "human footprint",
+    "^human footprint index$"                                                   = "human footprint",
+    "^urban charactersitics$"                                                   = "human footprint",
+    "^urban characteristics$"                                                   = "human footprint",
+    "^road density$"                                                            = "human footprint",
+    "^human influence index$"                                                   = "human footprint",
+    "^urban characteristics$"                                                   = "human footprint",
+    "^settlement density$"                                                      = "human footprint",
+    "^night light$"                                                             = "human footprint",
+    "^night lights$"                                                            = "human footprint",
+    "^tourist presence$"                                                        = "human footprint",
+    
+    "^human population characteristics$"                                        = "human demographics",
+    "^human population$"                                                        = "human demographics",
+    "^human population characterstics$"                                         = "human demographics",
+    
+    "^modified ndvi$"                                                           = "normalised difference vegetation index",
+    "^nhanced ndvi$"                                                            = "normalised difference vegetation index",
+    "^ndvi$"                                                                    = "normalised difference vegetation index",
+    
+    "^ndwi$"                                                                    = "normalised difference water index",
+    "^modified ndwi$"                                                           = "normalised difference water index",
+    
+    "^target animal presence$"                                                  = "target animal presence and characteristics",
+    "^target animal abundance$"                                                 = "target animal presence and characteristics",
+    "^target animal distribution$"                                              = "target animal presence and characteristics",
+    "^target animal density$"                                                   = "target animal presence and characteristics",
+    "^presence of target animals$"                                              = "target animal presence and characteristics",
+    "^target animal population characteristics$"                                = "target animal presence and characteristics",
+    "^life history attributes$"                                                 = "target animal presence and characteristics",
+    "^migration potential$"                                                     = "target animal presence and characteristics",
+    "^species presence$"                                                        = "target animal presence and characteristics",
+    "^target animal characteristics$"                                           = "target animal presence and characteristics",
+
+    "^enhanced vegetation index$"                                               = "other",
+    "^total wetness index$"                                                     = "other",
+    "^habitat suitability$"                                                     = "other",
+    "^biodiversity$"                                                            = "other",
+    "^other landscape variables$"                                               = "other",
+    "^physiognomy$"                                                             = "other",
+    "^other environmental characteristics$"                                     = "other",
+    "modifiied"                                                                 = "other",
+    
+    "^wild food availability$"                                                  = "wild food availability",
+    "^food availability$"                                                       = "wild food availability",
+    "^wild prey abundance$"                                                     = "wild food availability",
+    "^wild prey density$"                                                       = "wild food availability",
+    "^wild prey availability$"                                                  = "wild food availability",
+    
+    "^pet abundance$"                                                           = "other",
+    "^pet density$"                                                             = "other",
+    
+    "^past encounters$"                                                         = "past encounters",
+    "^previous encounters$"                                                     = "past encounters"
+  ))) %>%
+  
+  distinct(title, shortened, .keep_all=TRUE) # remove duplicates
+
+summary(predictors)
+
+unique(predictors$shortened)
+
+#### Risk/Hotspot ####
+risk_hotspot <- read.csv("Risk Map Features/riskhotspot.csv",header=TRUE)
+head(risk_hotspot)
+
+# Remove NAs
+risk_hotspot <- risk_hotspot %>%
+  mutate(type=str_trim(type))%>%
+  filter(!is.na(type) & type != "")
+
+#### Risk Map Features Plots ####
+
+study_area_plot<-ggplot(data=results,
+                        aes(x=risk_map_area_km2))+
+  geom_histogram(fill="coral1",color="white",bins=50)+
+  labs(x="Study Area Size / km2",
+       y="Frequency")+
+  xlim(-500000,25000000)+
+  theme_minimal()+
+  theme(axis.text.x  = element_text(size=8,face="bold"),
+        axis.text.y  = element_text(size=10,face="bold"),
+        axis.title.x = element_text(size=10,face="bold"),
+        axis.title.y = element_text(size=10,face="bold"))
+
+study_period_plot<-ggplot(data=length,
+                          aes(x=study_length))+
+  geom_histogram(fill="coral1",color="white",bins=50)+
+  labs(x="Study Period Length / years",
+       y="Frequency")+
+  theme_minimal()+
+  theme(axis.text.x  = element_text(size=8,face="bold"),
+        axis.text.y  = element_text(size=10,face="bold"),
+        axis.title.x = element_text(size=10,face="bold"),
+        axis.title.y = element_text(size=10,face="bold"))
+
+conflict_types_plot<-ggplot(data=conflicts_long,
+                            aes(y=fct_rev(fct_infreq(conflict_type))))+
+  geom_bar(fill="coral1")+
+  scale_y_discrete(labels=stringr::str_to_title)+
+  labs(y="Modelled Conflict Type",
+       x="Frequency")+
+  theme_minimal()+
+  theme(axis.text.x  = element_text(size=10,face="bold"),
+        axis.text.y  = element_text(size=8,face="bold"),
+        axis.title.x = element_text(size=10,face="bold"),
+        axis.title.y = element_text(size=8,face="bold"))
+conflict_types_plot
+
+data_sources_plot<-ggplot(data=sources,
+                          aes(y=fct_rev(fct_infreq(summarised))))+
+  geom_bar(fill="coral1")+
+  scale_y_discrete(labels=stringr::str_to_title)+
+  labs(y="Conflict Data Source",
+       x="Frequency")+
+  theme_minimal()+
+  theme(axis.text.x  = element_text(size=10,face="bold"),
+        axis.text.y  = element_text(size=6,face="bold"),
+        axis.title.x = element_text(size=10,face="bold"),
+        axis.title.y = element_text(size=8,face="bold"))
+
+predictor_data_plot<-ggplot(data=predictors,
+                            aes(y=fct_rev(fct_infreq(shortened))))+
+  geom_bar(fill="coral1")+
+  scale_y_discrete(labels=stringr::str_to_title)+
+  labs(x="Frequency",
+       y="Predictor Variables")+
+  theme_minimal()+
+  theme(axis.text.x  = element_text(size=10,face="bold"),
+        axis.text.y  = element_text(size=7,face="bold"),
+        axis.title.x = element_text(size=10,face="bold"),
+        axis.title.y = element_text(size=10,face="bold"))
+
+risk_hotspot_plot<-ggplot(data=risk_hotspot,
+                          aes(y=fct_rev(fct_infreq(type))))+
+  scale_y_discrete(labels=stringr::str_to_title)+
+  geom_bar(fill="coral1")+
+  labs(x="Frequency",
+       y="Type")+
+  theme_minimal()+
+  theme(axis.text.x  = element_text(size=10,face="bold"),
+        axis.text.y  = element_text(size=8,face="bold"),
+        axis.title.x = element_text(size=10,face="bold"),
+        axis.title.y = element_text(size=10,face="bold"))
+
+mapped_species_plot<-ggplot(data=mapped_species,
+                            aes(y=fct_rev(fct_infreq(species))))+
+  geom_bar(fill="coral1")+
+  scale_y_discrete(labels=function(x) str_to_title(str_replace_all(x,"_"," ")))+
+  labs(y="Species",
+       x="Frequency")+
+  theme_minimal()+
+  theme(axis.text.x  = element_text(size=10,face="bold"),
+        axis.text.y  = element_text(size=5,face="bold"),
+        axis.title.x = element_text(size=10,face="bold"),
+        axis.title.y = element_text(size=8,face="bold"))
+
+spatial_modelling_plot<-spatial_modelling %>%
+  mutate(approach=fct_reorder(approach,sum))%>%
+  ggplot(aes(x=sum,
+             y=approach))+
+  scale_y_discrete(labels=stringr::str_to_title)+
+  geom_col(fill="coral1")+
+  labs(x="Frequency",
+       y="Spatial Modelling Approach")+
+  theme_minimal()+
+  theme(axis.text.x  = element_text(size=10,face="bold"),
+        axis.text.y  = element_text(size=6,face="bold"),
+        axis.title.x = element_text(size=10,face="bold"),
+        axis.title.y = element_text(size=10,face="bold"))
+
+risk_map_features<-((study_area_plot + study_period_plot) / (conflict_types_plot + data_sources_plot) / (predictor_data_plot + risk_hotspot_plot) / (mapped_species_plot + spatial_modelling_plot)) +
+  plot_annotation(tag_levels="A")+
+  plot_layout(heights=c(1,1,1,3))
+
+ggsave("Risk_Map_Features.png", risk_map_features, width = 8.5, height = 20, dpi = 300)
+
+#### Factors Influencing Conflict New ####
+
+conflict_factors_expanded <- read.csv("Risk Map Features/factors_influencing_conflict_expanded_3.csv",header=TRUE)
+head(conflict_factors_expanded)
+# Factors Influencing Conflict
+conflict_factors_expanded <- conflict_factors_expanded %>%
+  separate_longer_delim(simplified,delim = ";") %>% # expand ; delimiters
+  mutate(simplified = str_trim(simplified)) %>% # get rid of whitespaces
+  mutate(simplified = str_to_lower(simplified)) %>% # Make everything lowercase
+  #  filter(simplified != "") %>% # remove that one value for ""
+  #  filter(simplified != "na") %>% # remove that one value for ""
+  mutate(simplified = str_replace_all(simplified, c(
+    
+    # Land Use and Land Cover
+    # Natural Vegetation
+    "^lulc - forests$"                                                          = "Natural Land Cover",                                    
+    "^lulc - forest$"                                                           = "Natural Land Cover",
+    "^lulc - broadleaved evergreen forest$"                                     = "Natural Land Cover",
+    "^lulc - himalayan subtropical pine forest$"                                = "Natural Land Cover",
+    "^lulc - terai-duars savannah and grasslands$"                              = "Natural Land Cover",
+    "^lulc - eastern himalayan broadleaf forest$"                               = "Natural Land Cover",
+    "^lulc - open forests$"                                                     = "Natural Land Cover",
+    
+    "^lulc - suitable habitat$"                                                 = "Natural Land Cover",                  
+    "^lulc - riparian vegetation$"                                              = "Natural Land Cover",
+    "^lulc - riverine vegetation$"                                              = "Natural Land Cover",
+    
+    "^lulc - floodplains$"                                                      = "Natural Land Cover",
+    "^lulc - flooded vegetation$"                                               = "Natural Land Cover",
+    "^lulc - wetlands$"                                                         = "Natural Land Cover",
+    
+    
+    "^lulc - rangelands$"                                                       = "Natural Land Cover",
+    "^lulc - grasslands$"                                                       = "Natural Land Cover",
+    "^lulc - shrubland$"                                                        = "Natural Land Cover",
+    "^lulcs - shrublands$"                                                      = "Natural Land Cover", 
+    "^lulc - shrubs$"                                                           = "Natural Land Cover",
+    "^lulc - scrublands$"                                                       = "Natural Land Cover",
+    "^lulc - scrubland$"                                                        = "Natural Land Cover",
+    "^lulc - meadows$"                                                          = "Natural Land Cover",
+    "^lulc - forbland$"                                                         = "Natural Land Cover",
+    "^lulc - herbaceous vegetation$"                                            = "Natural Land Cover",
+    "^lulc - natural pastures$"                                                 = "Natural Land Cover",
+    "^lulc - dense surrounding chaparral$"                                      = "Natural Land Cover",
+    "^lulc - tall vegetation$"                                                  = "Natural Land Cover",
+    "^lulc - open habitat$"                                                     = "Natural Land Cover",
+    "^lulc - moors$"                                                            = "Natural Land Cover",
+    "^lulc - heathland$"                                                        = "Natural Land Cover",
+    
+    "^lulc - natural vegetation$"                                               = "Natural Land Cover",
+    "^lulc - closed habitat$"                                                   = "Natural Land Cover",
+    "^lulc - arid vegetation$"                                                  = "Natural Land Cover",
+    
+    "^lulc - open spaces$"                                                      = "Natural Land Cover",
+    "^lulc - open$"                                                             = "Natural Land Cover",
+    "^lulc - open terrain$"                                                     = "Natural Land Cover",
+    "^low detection probably$"                                                  = "Natural Land Cover",                          
+    "^suitable habitat$"                                                        = "Natural Land Cover",                               
+    "^vegetation cover$"                                                        = "Natural Land Cover",
+    
+    # Managed Land
+    "^lulc - orchards$"                                                         = "Agricultural Land Uses",
+    "^lulc - vineyards$"                                                        = "Agricultural Land Uses",
+    
+    "^lulc - mixed forests$"                                                    = "Agricultural Land Uses",
+    "^lulc - mixed agriculture/natural$"                                        = "Agricultural Land Uses",
+    
+    "^lulc - crops$"                                                            = "Agricultural Land Uses",
+    "^intensive agriculture$"                                                   = "Agricultural Land Uses", # Both of these cases refer to croplands I double checked
+    
+    "^lulc - livestock$"                                                        = "Agricultural Land Uses",              
+    "^lulc - pastures$"                                                         = "Agricultural Land Uses",
+    "^lulc - pasture-hay$"                                                      = "Agricultural Land Uses",
+    "^lulc - pasture$"                                                          = "Agricultural Land Uses",
+    "^lulc - boneyards$"                                                        = "Agricultural Land Uses",
+    
+    "^lulc - livestock birthing areas$"                                         = "Agricultural Land Uses",
+    
+    "^lulc - farms$"                                                            = "Agricultural Land Uses",
+    "^lulc - agriculture$"                                                      = "Agricultural Land Uses",
+    "^lulc - protea farms$"                                                     = "Agricultural Land Uses",
+    
+    "^lulc - game farms$"                                                       = "Agricultural Land Uses",
+    "^lulc - trout farms$"                                                      = "Agricultural Land Uses",
+    "^lulc - poultry$"                                                          = "Agricultural Land Uses",
+    
+    "^lulc - plantations$"                                                      = "Agricultural Land Uses",
+    "^lulc - tea plantations$"                                                  = "Agricultural Land Uses",
+    
+    "^lulc - apiaries$"                                                         = "Agricultural Land Uses",
+    "^lulc - beehives$"                                                         = "Agricultural Land Uses",
+    
+    "^lulc - public-access land$"                                               = "Protected Areas and Other Managed Lands",
+    "^lulc - private lands$"                                                    = "Protected Areas and Other Managed Lands",
+    "^lulc - community management zones$"                                       = "Protected Areas and Other Managed Lands",
+    
+    
+    # Houses and concrete
+    "^lulc - urban$"                                                            = "Urban Land Uses",
+    "^lulc - roads$"                                                            = "Urban Land Uses",
+    "^low-medium intensity human activity land use types$"                      = "Urban Land Uses",
+    "^lulc - settlements$"                                                      = "Urban Land Uses",
+    "^lulc - settlements with unirrigated land$"                                = "Urban Land Uses",
+    "^lulc - non-forest$"                                                       = "Urban Land Uses",
+    "^night lights$"                                                            = "Urban Land Uses",
+    "^night light$"                                                             = "Urban Land Uses",
+    "^vacant buildings$"                                                        = "Urban Land Uses",
+    "^presence of roads$"                                                       = "Urban Land Uses",
+    "^around roads$"                                                            = "Urban Land Uses",
+    "^settlement presence$"                                                     = "Urban Land Uses",
+    # Water
+    "^lulc - water bodies$"                                                     = "Water Land Cover", 
+    "^water availability$"                                                      = "Water Land Cover",                                 
+    
+    # Other
+    "^lulc - undefined$"                                                        = "Other Land Covers",
+    "^lulc - rocky escarpments$"                                                = "Other Land Covers",
+    
+    "^urban expansion$"                                                         = "Land Cover Change",
+    "^land cover change$"                                                       = "Land Cover Change",   
+    "^vegetation cover changes$"                                                = "Land Cover Change",
+    
+    # Distance to ...
+    # Natural Vegetation
+    "^distance to forest$"                                                      = "Proximity to Natural Areas",
+    "^distance to forests$"                                                     = "Proximity to Natural Areas",
+    "^proximity to forest$"                                                     = "Proximity to Natural Areas",
+    "^distance to dense vegetation$"                                            = "Proximity to Natural Areas",
+    
+    "^distance to riparian areas$"                                              = "Proximity to Natural Areas",
+    "^distance to non-forest$"                                                  = "Proximity to Natural Areas",
+    "^distance to vegetation$"                                                  = "Proximity to Natural Areas",
+    
+    "^distance to highlands$"                                                   = "Proximity to Natural Areas",
+    "^distance to scrubland$"                                                   = "Proximity to Natural Areas",
+    "^distance to grasslands$"                                                  = "Proximity to Natural Areas",
+    
+    # Managed Land
+    "^distance to protected areas$"                                             = "Proximity to Protected Areas and other Managed Lands", 
+    "^distance to national parks$"                                              = "Proximity to Protected Areas and other Managed Lands",                         
+    "^distance to reserve$"                                                     = "Proximity to Protected Areas and other Managed Lands",                               
+    
+    "^distance to farmland$"                                                    = "Proximity to Agricultural Land Uses", # Also checked and it refers to cropland                             
+    "^distance to agriculture$"                                                 = "Proximity to Agricultural Land Uses",  # Revisit this maybe                         
+    "^distance to crops$"                                                       = "Proximity to Agricultural Land Uses",
+    "^distance to livestock$"                                                   = "Proximity to Agricultural Land Uses",
+    "^distance to pasture-hay$"                                                 = "Proximity to Agricultural Land Uses",
+    "^distance to cattle posts$"                                                = "Proximity to Agricultural Land Uses",
+    "^distance to livestock birthing areas$"                                    = "Proximity to Agricultural Land Uses",
+    "^distance to boneyards$"                                                   = "Proximity to Agricultural Land Uses",
+    "^distance to beehives$"                                                    = "Proximity to Agricultural Land Uses",
+    "^distance to bomas$"                                                       = "Proximity to Agricultural Land Uses",
+    
+    # Houses, Concrete, and other human presence
+    "^distance to urban$"                                                       = "Proximity to Urban Land Uses",
+    "^distance to buildings$"                                                   = "Proximity to Urban Land Uses",
+    "^distance to settlements$"                                                 = "Proximity to Urban Land Uses",
+    "^distance to villages$"                                                    = "Proximity to Urban Land Uses",
+    
+    "^distance to roads$"                                                       = "Proximity to Linear Infrastructure",
+    "^distance to railways$"                                                    = "Proximity to Linear Infrastructure",
+    "^distance to trails$"                                                      = "Proximity to Linear Infrastructure",
+    
+    "^distance to human disturbance$"                                           = "Proximity to Human Activity",
+    "^distance to human activity$"                                              = "Proximity to Human Activity",
+    "^distance to recreational areas$"                                          = "Proximity to Human Activity",                    
+    
+    # Water
+    "^distance to water bodies$"                                                = "Proximity to Water",                      
+    
+    # Other
+    "^distance to target animal presence$"                                      = "Proximity to Target Animal",              
+    "^distance to deforestation$"                                               = "Proximity to Land Cover Change",                          
+    "^distance to elevation range$"                                             = "Proximity to Other",  
+    "^distance to borders$"                                                     = "Proximity to Other",                                
+    "^distance to cliffs$"                                                      = "Proximity to Other",    
+    "^distance to snares$"                                                      = "Proximity to Other",  
+    
+    
+    # Climatic variables
+    "^precipitation$"                                                           = "Precipitation Metrics",  
+    "^precipiation$"                                                            = "Precipitation Metrics",
+    "^precipitation seasonality$"                                               = "Precipitation Metrics",                          
+    "^precipitation of the driest quarter$"                                     = "Precipitation Metrics",
+    "^bio12$"                                                                   = "Precipitation Metrics", 
+    "^bio 12$"                                                                  = "Precipitation Metrics",   
+    "^bio3$"                                                                    = "Temperature Metrics",     
+    "^bio 3$"                                                                   = "Temperature Metrics",                         
+    "^temperature stabilitiy$"                                                  = "Temperature Metrics",  
+    "^temperature$"                                                             = "Temperature Metrics",  
+    "^climatic suitability$"                                                    = "Other Climatic Metrics",                               
+    "^climate$"                                                                 = "Other Climatic Metrics",                                           
+    "^snowfall$"                                                                = "Other Climatic Metrics",                                           
+    "^keeetch-byram drought index$"                                             = "Other Climatic Metrics",  
+    
+    # Topographic Variables
+    "^elevation$"                                                               = "Topography",   
+    "^slope$"                                                                   = "Topography",                                              
+    "^latitude$"                                                                = "Topography",                                          
+    "^terrain ruggedness$"                                                      = "Topography",                                 
+    "^aspect$"                                                                  = "Topography",                                             
+    "^topography$"                                                              = "Topography",                                         
+    "^terrain$"                                                                 = "Topography",                                            
+    
+    # Human Factors
+    "^human population decline$"                                                = "Human Population Characteristics", 
+    "^human population size$"                                                   = "Human Population Characteristics",   
+    "^sparse and elderly human populations$"                                    = "Human Population Characteristics",               
+    "^human population density$"                                                = "Human Population Characteristics",                           
+    "^human socioeconomic status$"                                              = "Human Population Characteristics",
+    "^income$"                                                                  = "Human Population Characteristics",                                             
+    "^human living type$"                                                       = "Human Population Characteristics",
+    "^social tolerance$"                                                        = "Human Population Characteristics",                                  
+    "^forest dependency$"                                                       = "Human Population Characteristics",
+    
+    "^human disturbance$"                                                       = "Human Activity and Footprint",
+    "^human activity$"                                                          = "Human Activity and Footprint",                                     
+    "^vehicle activity$"                                                        = "Human Activity and Footprint", 
+    "^human influence index$"                                                   = "Human Activity and Footprint",   
+    "^human footprint$"                                                         = "Human Activity and Footprint",     
+    "^human modification index$"                                                = "Human Activity and Footprint", 
+    
+    "^anthropogenic food attractants$"                                          = "Anthropogenic Food Attractants",
+    
+    "^less aggressive landscape-scale predator management"                      = "HWC Mitigation Type",
+    "^use of mitigation measures$"                                              = "HWC Mitigation Type",
+    "^target animal removal$"                                                   = "HWC Mitigation Type",                             
+    
+    "^previous encounters$"                                                     = "Past Encounters",                                
+    "^past encounters$"                                                         = "Past Encounters",                                    
+    
+    # Ecological Community Factors
+    "^activity range$"                                                          = "Target Species Characteristics and Life History",                                    
+    "^generalist species$"                                                      = "Target Species Characteristics and Life History",                                 
+    
+    "^food availability$"                                                       = "Food Availability",                                 
+    "^wild prey availability$"                                                  = "Food Availability",                             
+    "^wild prey abundance$"                                                     = "Food Availability",                               
+    "^prey availability$"                                                       = "Food Availability",                                 
+    "^wild prey density$"                                                       = "Food Availability", 
+    
+    "^target species carrying capacity$"                                        = "Target Species Populations and Demographics", 
+    "^target animal abundance$"                                                 = "Target Species Populations and Demographics",
+    "^target animal population density$"                                        = "Target Species Populations and Demographics",    
+    "^target animal presence$"                                                  = "Target Species Populations and Demographics",                             
+    "^target animal density$"                                                   = "Target Species Populations and Demographics",                             
+    "^target animal abunadance$"                                                = "Target Species Populations and Demographics",  
+    
+    "^animal community composition$"                                            = "Biodiversity Metrics",
+    "^shannon diversity index$"                                                 = "Biodiversity Metrics",                            
+    "^species richness$"                                                        = "Biodiversity Metrics",                                     
+    
+    # Landscape and Environmental Descriptors
+    # Positioning
+    "^within hunting reserves$"                                                 = "Position Relative to lulc and Land Management Types",        
+    "^within protected areas$"                                                  = "Position Relative to lulc and Land Management Types",                             
+    "^inside protected areas$"                                                  = "Position Relative to lulc and Land Management Types",                            
+    "^outside forest$"                                                          = "Position Relative to lulc and Land Management Types",  # Distance to Forest?       
+    
+    # Borderings
+    "^habitat bordering agriculture$"                                           = "Habitat Bordering Humans",                
+    "^habitat bordering urban$"                                                 = "Habitat Bordering Humans",
+    "^habitat bordering plantation$"                                            = "Habitat Bordering Humans",                       
+    "^protected area bordering villages$"                                       = "Habitat Bordering Humans",                  
+    "^protected area bordering agriculture$"                                    = "Habitat Bordering Humans",               
+    
+    # Metrics
+    "^ndvi$"                                                                    = "Normalised Difference Vegetation Index",                                              
+    "^total wetness index$"                                                     = "Total Wetness Index",  
+    "^enhanced vegetation index$"                                               = "Enhanced Vegetation Index",   
+    
+    # Size of things
+    "^forest size$"                                                             = "Landscape Characteristics",
+    "^forest area$"                                                             = "Landscape Characteristics",                                        
+    "^cropland size$"                                                           = "Landscape Characteristics",                                      
+    "^bare ground size$"                                                        = "Landscape Characteristics",  
+    "^size of agriculture$"                                                     = "Landscape Characteristics",                                
+    "^size of orchard$"                                                         = "Landscape Characteristics",        
+    "^farm size$"                                                               = "Landscape Characteristics",         
+    "^settlement area$"                                                         = "Landscape Characteristics",   
+    "^forest patch area$"                                                       = "Landscape Characteristics",  
+    "^cropland effective mesh size$"                                            = "Landscape Characteristics",    
+    "^forest landscape shape index$"                                            = "Landscape Characteristics",                      
+    "^forest effective mesh size$"                                              = "Landscape Characteristics",     
+    
+    # Densities
+    "^forest patch edge density$"                                               = "Landscape Characteristics",
+    "^forest edge shape$"                                                       = "Landscape Characteristics",                                  
+    "^presence of migration barriers$"                                          = "Landscape Characteristics",   
+    "^settlement density$"                                                      = "Landscape Characteristics", 
+    "^edge density$"                                                            = "Landscape Characteristics",                                       
+    "^road density$"                                                            = "Landscape Characteristics",   
+    "^forest density$"                                                          = "Landscape Characteristics",   
+    "^forest patch density$"                                                    = "Landscape Characteristics",   
+    "^trail density$"                                                           = "Landscape Characteristics",                                      
+    "^railway density$"                                                         = "Landscape Characteristics",                                    
+    "^connectivity$"                                                            = "Landscape Characteristics",                                       
+    "^forest fragmentation$"                                                    = "Landscape Characteristics",         
+    "^fragmentation$"                                                           = "Landscape Characteristics",
+    "^landscape heterogeneity$"                                                 = "Landscape Characteristics",    
+    "^landscape continuity$"                                                    = "Landscape Characteristics",   
+    "^length of rivers$"                                                        = "Landscape Characteristics", 
+    "^number of protected areas$"                                               = "Landscape Characteristics",  
+    
+    "^deforestation$"                                                           = "Deforestation and Habitat Loss",
+    "^historical deforestation$"                                                = "Deforestation and Habitat Loss",  
+    "^habitat loss$"                                                            = "Deforestation and Habitat Loss",         
+    
+    "^herb and shrub abundance$"                                                = "Forest and other Vegetation Characteristics",                           
+    "^plantation maturity$"                                                     = "Forest and other Vegetation Characteristics",             
+    "^tree richness$"                                                           = "Forest and other Vegetation Characteristics",                                     
+    "^tree stocking number$"                                                    = "Forest and other Vegetation Characteristics",                              
+    "^forest maturity$"                                                         = "Forest and other Vegetation Characteristics",                                    
+    "^plantation age$"                                                          = "Forest and other Vegetation Characteristics",                                     
+    "^bryophyte cover$"                                                         = "Forest and other Vegetation Characteristics",                                    
+    "^ground level flora$"                                                      = "Forest and other Vegetation Characteristics",
+    "^forest composition$"                                                      = "Forest and other Vegetation Characteristics", 
+    "^forest diversity$"                                                        = "Forest and other Vegetation Characteristics",                                   
+    "^forest configuration$"                                                    = "Forest and other Vegetation Characteristics",   
+    "^grass cover$"                                                             = "Forest and other Vegetation Characteristics",                                        
+    "^fern cover$"                                                              = "Forest and other Vegetation Characteristics",    
+    "^canopy cover$"                                                            = "Forest and other Vegetation Characteristics",
+    "^canopy cover variation$"                                                  = "Forest and other Vegetation Characteristics",  
+    "^forest cover$"                                                            = "Forest and other Vegetation Characteristics",                                      
+    "^tree cover$"                                                              = "Forest and other Vegetation Characteristics",      
+    "^vegetation productivity$"                                                 = "Forest and other Vegetation Characteristics",
+    "^grassland productivity$"                                                  = "Forest and other Vegetation Characteristics",
+    "^vegetative productivity$"                                                 = "Forest and other Vegetation Characteristics",
+    "^habitat vulnerability$"                                                   = "Forest and other Vegetation Characteristics",     
+    "^vegetation cover$"                                                        = "Forest and other Vegetation Characteristics",                                            
+    "^vegetative cover$"                                                        = "Forest and other Vegetation Characteristics",       
+    "^all habitat related variables$"                                           = "Forest and other Vegetation Characteristics",   
+    "^grassland age$"                                                           = "Forest and other Vegetation Characteristics",                                     
+    "^vegetation structure$"                                                    = "Forest and other Vegetation Characteristics",                              
+    
+    # Farming
+    "^agricultural methods$"                                                    = "Agricultural Characteristics",                               
+    "^agricultural productivity$"                                               = "Agricultural Characteristics",    
+    "^unattended livestock$"                                                    = "Agricultural Characteristics",                               
+    "^livestock abundance$"                                                     = "Agricultural Characteristics",        
+    "^corral construction$"                                                     = "Agricultural Characteristics",                                
+    "^crop diversity$"                                                          = "Agricultural Characteristics",                                     
+    "^livestock positioning$"                                                   = "Agricultural Characteristics",                              
+    "^livestock density$"                                                       = "Agricultural Characteristics",                                  
+    "^livestock size$"                                                          = "Agricultural Characteristics",   
+    "^crop type$"                                                               = "Agricultural Characteristics",                                          
+    "^use of inorganic fertiliser$"                                             = "Agricultural Characteristics",                        
+    "^boma construction$"                                                       = "Agricultural Characteristics",                                  
+    "^fewer dogs$"                                                              = "Agricultural Characteristics",                                         
+    "^livestock type$"                                                          = "Agricultural Characteristics",       
+    "^number of free grazing animals$"                                          = "Agricultural Characteristics",                    
+    "^crop productivity$"                                                       = "Agricultural Characteristics",                                 
+    "^use of protective physical structures$"                                   = "Agricultural Characteristics",              
+    
+    # Timing
+    "^season$"                                                                  = "Timing",           
+    "^timing$"                                                                  = "Timing",            
+    "^time of day$"                                                             = "Timing",  
+    
+    # Other     
+    "^na$"                                                                      = "na",
+    "^random$"                                                                  = "Random"                                            
+  ))) %>%
+  mutate(simplified = str_to_title(simplified)) %>% # Make everything lowercase
+  filter(simplified != "na") %>% 
+  filter(simplified != "Na") %>% 
+  mutate(simplified = str_replace_all(simplified, "Lulc", "LULC"))  %>%
+  mutate(simplified = str_replace_all(simplified, "Ndvi", "NDVI"))  %>%
+  mutate(simplified = str_replace_all(simplified, "hwc", "HWC"))  %>%
+  distinct(title, simplified, .keep_all=TRUE)# remove duplicates
+
+conflict_factors_expanded$simplified <- as.character(conflict_factors_expanded$simplified)
+
+summary(conflict_factors_expanded$simplified)
+unique(conflict_factors_expanded$simplified)
+
+
+# Mapped Species
+# conflict_factors_expanded <- conflict_factors_expanded %>%
+#   separate_longer_delim(species,delim = ";") %>% # expand ; delimiters
+#   mutate(species = str_trim(species)) %>% # get rid of whitespaces
+#   mutate(species = str_to_lower(species)) %>% # Make everything lowercase
+#   mutate(species = str_replace_all(species, " ", "_"))  %>%
+#   mutate(species = str_replace_all(species, "carnivores_generally_-_red_foxes", "red_foxes")) %>%
+#   mutate(species = str_replace_all(species, "lions,_spotted_hyenas,_leopards", "lions;hyenas;leopards")) %>%
+#   mutate(species = str_replace_all(species, "lions,_leopards,_spotted_hyenas", "lions;leopards;spotted_hyenas")) %>%
+#   separate_longer_delim(species,delim = ";") %>% # expand ; delimiters again because of previous
+#   mutate(species = str_replace_all(species, c(
+#     
+#     # Bears
+#     "^(brown_bear_-_ursus_arctos|tibetan_brown_bear_-_ursus_arctos_pruinosus|himalayan_brown_bear_-_ursus_arctos_isabellinus|himalayan_brown_bear_-_ursus_arctos|brown_bear|brown_bears|brown_bears_-_ursus_arctos|grizzly_bears_-_ursus_arctos)$" = "Bears",
+#     "^(asiatic_black_bear_-_ursus_thibetanus|himalayan_black_bear_-_ursus_thibetanus_laniger|asiatic_black_bears_-_ursus_thibetanus|himalayan_black_bear_-_ursus_thibetanus|black_bear_-_ursus_thibetanus|himalayan_black_bear)$" = "Bears",
+#     "^(american_black_bears_-_ursus_americanus|american_black_bear_-_ursus_americanus)$" = "Bears",
+#     "^(sloth_bear|sloth_bears_-_melanursus_ursinus|sloth_bear_-_melursus_ursinus)$" = "Bears",
+#     "^(andean_bear_-_tremarctos_ornatus)$" = "Bears",
+#     "^(malayan_sun_bear_-_helarctos_malayanus)$" = "Bears",
+#     
+#     # Canids
+#     "^(dhole_-_cuon_alpinus|wild_dog_-_cuon_alpinus)$" = "Other Large Canines",
+#     "^(Wolf_-_canis_lupus|wolves_-_canis_spp.|wolves|mexican_wolf_-_canis_lupus_baileyi|european_wolves|european_wolf|wolf|wolf_-_canis_lupus|iberian_wolf_-_canis_lupus_signatus|indian_wolf|grey_wolf_-_canis_lupus|grey_wolves|wolves_-_canis_lupus)$" = "Wolves and Dingoes",
+#     "^indian_fox$" = "Other Large Canines",
+#     "^wild_dog_-_lycaon_pictus$" = "Other Large Canines",
+#     "^(jackals_-_canis_mesomelas|black-backed_jackals_-_canis_mesomelas|black-_backed_jackals_-_canis_mesomelas|black-_backed_jackal_-_canis mesomelas|black-backed_jackal_-_canis_mesomelas)$" = "Other Large Canines",
+#     "^red_foxes$" = "Other Large Canines",
+#     "^(jackals_-_canis_aureus|golden_jackals)$" = "Other Large Canines",
+#     "^raccoon_dogs_-_nyctereutes_procyonoides$" = "Other Large Canines",
+#     "^(coyotes_-_canis_latrans|coyotes|coyote_-_canis_latrans)$" = "Other Large Canines",
+#     "^tibetan_fox_-_vulpes_ferrilata$" = "Other Large Canines",
+#     "^feral/domestic_dog$" = "na",
+#     "^feral_dog$" = "na",
+#     
+#     "^asian_elephant_-_elephas_maximus$"   = "Elephants",
+#     "^african_elephant_-_loxodonta_africana$"   = "Elephants",                                                                  
+#     "^asian_elephants$"   = "Elephants",   
+#     "^african_elephants_-_loxodonta_africana$"   = "Elephants",                                                                 
+#     "^asian_elephants_-_elephas_maximus$"   = "Elephants",                                                                      
+#     "^unspecified_but_african_elephant_-_loxodonta_africana$"   = "Elephants",                                                  
+#     "^african_elephants$"   = "Elephants",                                                                                      
+#     "^african_savanna_elephants_-_loxodonta_africana$"   = "Elephants",                                                         
+#     "^forest_elephants_-_loxodonta_cyclotis$"   = "Elephants",      
+#     "^asian_elephant$"   = "Elephants",          
+#     "^asian_elephants$"   = "Elephants",                                                                                        
+#     
+#     "^tiger$"   = "Big Cats",                                                                                                  
+#     "^leopard_-_panthera_pardus$"   = "Big Cats", 
+#     "^african_lion_-_panthera_leo$"   = "Big Cats",                                                                            
+#     "^snow_leopard_-_panthera_uncia$"   = "Big Cats",                                                                          
+#     "^royal_bengal_tiger_-_panthera_tigris_tigris$"   = "Big Cats",  
+#     "^tigers$"   = "Big Cats",                                                                                                 
+#     "^leopards$"   = "Big Cats",   
+#     "^cheetahs_-_acinonyx_jubatus$"   = "Big Cats",                                                                            
+#     "^indian_leopard$"   = "Big Cats",    
+#     "^common_leopard_-_panthera_pardus$"   = "Big Cats", 
+#     "^bengal_tiger_-_panthera_tigris_tigris$"   = "Big Cats",                                                                  
+#     "^tiger_-_panthera_tigris$"   = "Big Cats",                                                                                
+#     "^common_leopard$"   = "Big Cats",                                                                                         
+#     "^african_lions_-_panthera_leo$"   = "Big Cats",                                                                           
+#     "^cheetah_-_acinonyx_jubatus$"   = "Big Cats",  
+#     "^indian_leopard_-_panthera_pardus_fusca$"   = "Big Cats",                                                                 
+#     "^sumatran_tiger$"   = "Big Cats",                                                                                         
+#     "^leopards_-_panthera_pardus_saxicolor$"   = "Big Cats",                                                                   
+#     "^persian_leopard_-_panthera_pardus_tulliana/saxicolor_-_depending_on_classifier$"   = "Big Cats",                         
+#     "^snow_leopards_-_panthera_uncia$"   = "Big Cats",                                                                         
+#     "^puma_-_puma_concolor$"   = "Big Cats",                                                                                   
+#     "^jaguar_-_panthera_onca$"   = "Big Cats",                                                                                 
+#     "^clouded_leopards$"   = "Big Cats",                                                                                       
+#     "^common_leopards$"   = "Big Cats",                                                                                        
+#     "^snow_leopards$"   = "Big Cats",      
+#     "^lions_-_panthera_leo$"   = "Big Cats",                                                                                   
+#     "^leopards_-_panthera_pardus$"   = "Big Cats",   
+#     "^persian_leopard_-_panthera_pardus_saxicolor$"   = "Big Cats",  
+#     "^cougars_-_puma_concolor$"   = "Big Cats",                                                                                
+#     "^jaguars_-_panthera_onca$"   = "Big Cats",                                                                                
+#     "^leopard$"   = "Big Cats",         
+#     "^puma$"   = "Big Cats", 
+#     "^amur_tigers$"   = "Big Cats",   
+#     "^african_lion_-_panthera_leo_-_though_it's_a_bit_unclear$"   = "Big Cats",
+#     "^pumas$"   = "Big Cats",
+#     "^jaguar$"   = "Big Cats",    
+#     
+#     "^caracal_-_felis_caracal$"   = "Other Cats",    
+#     "^caracal$"   = "Other Cats",    
+#     "^eurasian_lynx_-_lynx_lynx$"   = "Other cats",   
+#     "^leopard_cat_-_prionailurus_bengalensis$"   = "Other cats", 
+#     "^lynx_-_lynx_lynx$"   = "Other cats",                                                                                       
+#     "^marbled_cat_-_pardofeilis_marmorata$"   = "Other cats",
+#     "^civet_cat_-_civettictis_civetta$"   = "Other Cats",                                                                        
+#     "^genet_cat_-_genetta_genetta$"   = "Other Cats",  
+#     "^asian_golden_cat$"   = "Other Cats",                                                                                       
+#     "^leopard_cat$"   = "Other Cats",     
+#     
+#     "^deer_species$"   = "Deer",                                                                                           
+#     "^northern_red_muntjac$"   = "Deer",                                                                                   
+#     "^red_deer$"   = "Deer",                                                                                               
+#     "^sika_deer$"   = "Deer",                                                                                              
+#     "^fallow_deer$"   = "Deer",   
+#     "^northern_red_muntjac_-_muntiacus_vaginalis$"   = "Deer",                                                             
+#     "^rocky_mountain_elk_-_cervus_canadensis_nelsoni$"   = "Deer",                                                         
+#     "^roosevelt_elk_-_c._c._roosevelti$"   = "Deer",           # I said, no subspecies                                                            
+#     "^tule_elk_-_c._c._nannodes$"   = "Deer",          
+#     "^barking_deer$"   = "Deer",                                                                                           
+#     "^southeast_asian_sambar_-_cervus_equinus$"   = "Deer",                                                 
+#     "^sambar_deer_-_rusa_unicolor$"   = "Deer",           
+#     "^sika_deer_-_cervus_nippon$"   = "Deer",
+#     
+#     "^wild_boars_-_sus_scrofa$"   = "Wild Boars", 
+#     "^wild_pig_-_sus_scrofa$"   = "Wild Boars",                                                                                  
+#     "^feral_pig$"   = "Wild Boars",                                                                                              
+#     "^wild_pig$"   = "Wild Boars",    
+#     "^wild_boar_-_sus_scrofa$"   = "Wild Boars",                                                                                 
+#     "^wild_boar$"   = "Wild Boars",   
+#     "^wild_boars$"   = "Wild Boars",   
+#     
+#     "^nilgai$"   = "Other Ungulates",                                                                                                 
+#     "^indian_bison$"   = "Other Ungulates",  
+#     "^chital$"   = "Other Ungulates",                                                                                                 
+#     "^sambar$"   = "Other Ungulates",                                                                                                 
+#     "^himalayan_goral$"   = "Other Ungulates",  
+#     "^grey_duiker$"   = "Other Ungulates",                                                                                            
+#     "^gaur_bison$"   = "Other Ungulates",    
+#     "^african_buffalo_-_syncerus_caffer$"   = "Other Ungulates", 
+#     "^gaurs$"   = "Other Ungulates",                                                                                                  
+#     "^tibetan_antelope_-_pantholops_hodgsonii$"   = "Other Ungulates",                                                                
+#     "^tibetan_gazelle_-_procapra_picticaudata$"   = "Other Ungulates", 
+#     
+#     "^hippopotamus_-_hippopotamus_amphibius$"   = "Hippopotamus",                                                                  
+#     "^hippopotamus$"   = "Hippopotamus",  
+#     
+#     "^greater_one-horned_rhino_-_rhinoceros_unicornis$"   = "Rhinoceroses",                                                        
+#     "^rhinoceros$"   = "Rhinoceroses",                                                                                             
+#     
+#     "^langur$"   = "Non-baboon Monkeys",  
+#     "^long-tailed_macaques$"   = "Non-baboon Monkeys",                                                                                   
+#     "^tibetan_macaque_-_macaca_thibetana$"   = "Non-baboon Monkeys",                                                                     
+#     "^rhesus_macaques$"   = "Non-baboon Monkeys",                                                                                        
+#     "^langurs$"   = "Non-baboon Monkeys",  
+#     "^rhesus_monkeys_-_macaca_mulatta$"   = "Non-baboon Monkeys",  
+#     "^rhesus_macaque_-_macaca_mulatta$"   = "Non-baboon Monkeys",                                                                        
+#     "^phayre's_leaf-monkey/sparrow/crow_-_trachypithecus_phayrei/passer_ss/corvus_ss$"   = "Non-baboon monkeys",                         
+#     "^blue_monkey_-_cercopithecus_mitis$"   = "Non-baboon Monkeys",                                                                      
+#     "^velvet_monkey_-_chlorocebus_pygerythrus$"   = "Non-baboon Monkeys",  
+#     "^sulawesi_crested_black_macaques_-_macaca_nigra$"   = "Non-baboon Monkeys",                                                         
+#     "^hanuman_langur$"   = "Non-baboon Monkeys",                                                                                         
+#     "^rhesus_macaque$"   = "Non-baboon Monkeys",  
+#     "^japanese_macaques$"   = "Non-baboon Monkeys", 
+#     
+#     "^hamadryas_baboon_-_papio_hamadryas$"   = "Baboons",   
+#     "^yellow_baboon_-_papio_cynocephalus$"   = "Baboons",  
+#     "^chacma_baboon$"   = "Baboons",            
+#     
+#     "^galagos$"   = "Galagos",                                                                                                
+#     
+#     "^venomous_snakes$"   = "Snakes",                                                                                        
+#     "^timber_rattlesnakes_-_crotalus_horridus$"   = "Snakes",       
+#     "^snakes$"   = "Snakes",                                                                                                 
+#     "^black_mamba_-_dendroaspis_polylepis$"   = "Snakes",                                                                    
+#     "^green_mamba_-_dendroaspis_angusticepts$"   = "Snakes",                                                                 
+#     "^twig_snake_-_thelotornis_capensis_capensis$"   = "Snakes",                                                             
+#     "^boomslang_-_dispholidus_typus$"   = "Snakes",                                                                          
+#     "^stiletto_snake_-_atractaspis_bibronii$"   = "Snakes",                                                                  
+#     "^snouted_cobra_-_naja_annulifera$"   = "Snakes",                                                                        
+#     "^mozambique_spitting_cobra_-_naja_mossambica$"   = "Snakes",                                                            
+#     "^forest_cobra_-_naja_melanoleuca$"   = "Snakes",                                                                        
+#     "^black-necked_spitting_cobra_-_naja_nigricollis$"   = "Snakes",                                                         
+#     "^night_adder_-_causus_rhombeatus$"   = "Snakes",                                                                        
+#     "^puff_adder_-_bitis_arietans_arietans$"   = "Snakes",                                                                   
+#     "^gaboon_adder_-_bitis_gabonica$"   = "Snakes",                                                                          
+#     "^usambara_vine_snake_-_thelotornis_usambaricus$"   = "Snakes",    
+#     "^echis_carinatus$"   = "Snakes",                                                                                        
+#     "^macrovipera_lebetinus$"   = "Snakes",                                                                                  
+#     "^pseudocerastes_persicus$"   = "Snakes",                                                                                
+#     "^naja_oxiana$"   = "Snakes",                
+#     
+#     "^nile_crocodile_-_crocodylus_niloticus$"   = "Crocodiles",  
+#     "^marsh_crocodile_-_crocodylus_palustris$"   = "Crocodiles",     
+#     
+#     "^spotted_hyenas_-_crocuta_crocuta$"   = "Hyenas",   
+#     "^spotted_hyaenas_-_crocuta_crocuta$"   = "Hyenas",                                                                      
+#     "^spotted_hyenas$"  = "Hyenas",                                 
+#     "^spotted_hyena_-_crocuta_crocuta$"   = "Hyenas", 
+#     "^striped_hyena$"   = "Hyenas",                                                                                          
+#     "^brown_hyena_-_hyaena_brunnea$"   = "Hyenas",                                                                           
+#     "^striped_hyenas$"   = "Hyenas",          
+#     
+#     "^cape_porcupine$"   = "Porcupines",  
+#     "^chinese_porcupine_-_hystrix_hodgsoni$"   = "Porcupines",                                                                   
+#     "^indian_crested_porcupine$"   = "Porcupines",      
+#     
+#     "^virginia_opossum_-_didelphis_virginiana$"   = "Opossums", 
+#     "^white-eared_opossum_-_didelphis_albiventris$"   = "Opossums",   
+#     
+#     "^honey_badger$"   = "Mustelids",     
+#     "^himalayan_yellow-throated_marten$"   = "Mustelids",                                                                       
+#     "^cape_clawless_otter$"   = "Mustelids",  
+#     "^honey_badgers$"   = "Mustelids",          
+#     
+#     "^eurasian_beaver_-_castor_fiber$"   = "Rodents", 
+#     "^eurasian_beaver$"   = "Rodents",                
+#     "^rodents$"   = "Rodents",                
+#     "^european_ground_squirrel_-_spermophilus_citellus$"   = "Rodents",
+#     
+#     "^tibetan_wild_ass_-_equus_kiang$"   = "Equiids",                                                                         
+#     "^masked_palm_civet_-_paguma_larvata$"   = "Civets",   
+#     "^european_rabbit_-_oryctolagus_cuniculus$"   = "Rabbits",                                                                
+#     "^grey_mongoose_-_herpestes_ichneumon$"   = "Mongoose", 
+#     "^raccoon_-_procyon_lotor$"   = "Raccoons",   
+#     
+#     "^blue_sheep_-_pseudois_nayaur$"   = "na",   # Was blue sheep mapped for conflict? I think it was just distribution for the snow leopard conflict                                                                        
+#     "^muscovy_duck_-_cairina_moschata$"   = "na",       # We're not including birds           
+#     "^saker_falcon_-_falco_cherrug$"   = "na",        # No Birds                                                                   
+#     "^upland_buzzard_-_buteo_hemilasius$"   = "na",       # NO birds                                                               
+#     "^black-necked_crane_-_grus_nigricollis$"   = "na",     # I said, NO BIRDS (sadly)                                                             
+#     "^peafowls$"   = "na",                       # NO BIRDS!             
+#     
+#     "^primates$"   = "Undefined Primates",           # I think I also worked this out Mapping human-wildlife conflict hotspots in a transboundary landscape, Eastern Himalaya                                                                                    
+#     "^others$"   = "Undefined",                       # Urgh Assessing Patterns of Human-Wildlife Conflicts and Compensation around a Central Indian Protected Area                                                                          
+#     "^42_taxa_incl._reptiles,_birds,_amphibians,_and_mammals_-_most_common:_south_american_coati_-_nasua_nasua" = "Multiple localised Brazilian Species",
+#     "^everything$"   = "Indian Animals"    # I actually did figure out which animals it was, have a look at this later on
+#   ))) %>%
+#   mutate(species = str_to_title(species)) %>% # Make everything lowercase
+#   filter(species != "na") %>% 
+#   filter(species != "Na") %>% 
+#   distinct(title, species, .keep_all=TRUE) # remove duplicates
+summary(mapped_species$species)
+
+unique(mapped_species$species)
+
+# Calculate Frequencies
+
+unique(mapped_species$simplified)
+unique(mapped_species$species)
+
+# For each value of species, how many values of each value of simplified are there?
+conflict_factors_frequencies <- mapped_species %>%
+  count(simplified, species, name = "n") # Weigh by number of studies?
+
+head(mapped_species)
+
+conflict_factors_counts <- mapped_species %>%
+  count(simplified,species,name="count")
+
+head(conflict_factors_counts)
+# Plot
+factors_heatmap<-ggplot(data=conflict_factors_counts,
+                           aes(x=fct_infreq(species),y=fct_rev(fct_infreq(simplified)),fill=count))+
+  geom_tile()+
+  scale_fill_gradient(low = "burlywood1", high = "red2") +
+  scale_y_discrete(position="left") +
+  scale_x_discrete(position="top")+
+  labs(y="Factors Influencing Conflict",
+       x="Species",
+       fill="Count")+
+  theme_minimal()+
+  theme(axis.text.x  = element_text(size=10,angle=90,hjust=0,face="bold"),
+        axis.text.y  = element_text(size=10,hjust=1,face="bold"),
+        axis.title.x = element_text(size=14,face="bold"),
+        axis.title.y = element_text(size=14,face="bold"),
+        legend.title = element_text(size=10,vjust=4,hjust=1,face="bold"))
+
+
+factors_count_plot<-ggplot(data=conflict_factors_expanded,
+                        aes(y=fct_rev(fct_infreq(simplified))))+
+  geom_bar(fill="coral1")+
+  labs(y="Factors Influencing Conflict",
+       x="Frequency")+
+  theme_minimal()+
+  theme(axis.text.x  = element_text(size=10,face="bold"),
+        axis.text.y  = element_text(size=10,face="bold"),
+        axis.title.x = element_text(size=14,face="bold"),
+        axis.title.y = element_text(size=14,face="bold"))
+
+factors_influencing_conflict_plots <- (factors_count_plot / factors_heatmap)+  
+  plot_annotation(tag_levels="A")
+
+ggsave("factors_influencing_conflict_plots.png", factors_influencing_conflict_plots, width = 12, height = 13, dpi = 300)
+
+# At country scale
+central_reference$country
+
+country_list<-central_reference
+summary(country_list)
+
+country_list <- country_list %>%
+  mutate(country=str_replace_all(country, ",",";")) %>%
+  separate_longer_delim(country,delim=";") %>%
+  mutate(country=str_trim(country)) %>%
+  mutate(country = str_replace_all(country, c(
+    "^USA$"   = "United States of America"
+  )))
+country_list$country
+country_list2<-unique(country_list$country)
+
+world_backdrop$name_en
+
+# Keep only the world_backdrop polygons where "name_en" is found in "country_list2"
+
+Argentina <- world_backdrop[world_backdrop$name_en=="Argentina",]
+plot(Argentina)
+
+country_list2
+
+countries<-list()
+for (i in seq(nrow(country_list))){
+  country_ref<-country_list$country[[i]]
+  country_output <- world_backdrop[world_backdrop$name_en==country_ref,]
+  print(st_area(country_output))
+}
+
+st_area(countries)
+
+head(countries)
+plot(countries$geometry)
+
+risk_maps_species <- left_join(risk_maps.sf,species_reference,by='number')
+
+
+
+
+for (i in seq(nrow(species_list))){
+  species_string = species_list$common[i]
+  name_risk <- paste0(species_string,"_risk")
+  name_iucn <- paste0(species_string,"_iucn")
+  comparison_name <- paste0(species_string,"_comparison")
+  
+  species_risk <- risk_maps_species %>% 
+    filter(.data[[species_string]] == "yes")
+  
+  species_iucn <- st_geometry(iucn_distributions[[name_iucn]])
+  
+  comparison_plots <- ggplot()+
+    geom_sf(data=world_backdrop,
+            fill='grey95',
+            color='grey80')+
+    geom_sf(data=species_iucn,
+            fill='wheat1',
+            color='black',
+            linewidth=0.01)+
+    geom_sf(data=species_risk,
+            fill='deepskyblue',
+            color='blue',
+            #fill='green',
+            #color='green3',
+            alpha=0.6,
+            linewidth=0.1)+
+    labs(title=species_list$title_name[i])+
+    coord_sf(crs="EPSG:8857")+
+    theme_minimal()+
+    theme(panel.background = element_rect(fill='#C8CACF'))
+  
+  comparison[[comparison_name]] <- comparison_plots
+  
+  print(comparison[[comparison_name]])
+}
+ggplot()+
+  geom_sf(data=country_list3,
+          # fill='#ffffff00',
+          # color='#ffffff00')+
+          fill='white',
+          color='grey80')+
+  coord_sf(crs="EPSG:8857")+
+  theme_minimal()+
+  theme(
+    panel.background = element_rect(fill='#C8CACE'))
